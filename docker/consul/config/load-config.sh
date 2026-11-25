@@ -278,6 +278,23 @@ if [ "${#GATEWAY_PAYMENT_TOKEN}" -lt 32 ]; then
     exit 1
 fi
 
+GATEWAY_ASSISTANT_SECRET_FILE="/run/secrets/gateway_assistant_downstream_token"
+if [ ! -s "$GATEWAY_ASSISTANT_SECRET_FILE" ]; then
+    umask 077
+    generated_secret="$(consul keygen)"
+    if [ "${#generated_secret}" -lt 32 ]; then
+        echo "Não foi possível gerar uma credencial Gateway-Assistant válida" >&2
+        exit 1
+    fi
+    printf '%s' "$generated_secret" > "$GATEWAY_ASSISTANT_SECRET_FILE"
+fi
+
+GATEWAY_ASSISTANT_TOKEN="$(cat "$GATEWAY_ASSISTANT_SECRET_FILE")"
+if [ "${#GATEWAY_ASSISTANT_TOKEN}" -lt 32 ]; then
+    echo "A credencial Gateway-Assistant persistida é inválida" >&2
+    exit 1
+fi
+
 put "config/auth-api/server.port" "8200"
 put "config/auth-api/app.auth.internal-secret" "$AUTH_INTERNAL_SECRET"
 
@@ -305,6 +322,8 @@ put "config/analytics-api/analytics.security.gateway-token" "$GATEWAY_ANALYTICS_
 put "config/gateway-api/gateway.security.analytics-downstream-token" "$GATEWAY_ANALYTICS_TOKEN"
 put "config/payment-api/payment.security.gateway-token" "$GATEWAY_PAYMENT_TOKEN"
 put "config/gateway-api/gateway.security.payment-downstream-token" "$GATEWAY_PAYMENT_TOKEN"
+put "config/assistant-api/assistant.security.gateway-token" "$GATEWAY_ASSISTANT_TOKEN"
+put "config/gateway-api/gateway.security.assistant-downstream-token" "$GATEWAY_ASSISTANT_TOKEN"
 
 
 # ==========================================================
@@ -387,6 +406,17 @@ put_external "config/payment-api/payment.stripe.cancel-url"     "PAYMENT_CANCEL_
 # Deep links do app (opcionais: sem valor, o payment-api usa oma://payment/success e oma://payment/cancel).
 put_external "config/payment-api/payment.return.app-success-url" "PAYMENT_APP_SUCCESS_URL"
 put_external "config/payment-api/payment.return.app-cancel-url"  "PAYMENT_APP_CANCEL_URL"
+
+# ==========================================================
+# ASSISTANT API (busca com IA - Gemini)
+# ==========================================================
+put "config/assistant-api/server.port" "8900"
+put "config/assistant-api/assistant.clients.product-api.base-url" "http://product-api"
+put "config/assistant-api/assistant.gemini.model" "gemini-3.5-flash-lite"
+
+# Chave do Google AI Studio. O valor vem de docker/.env, lido somente por este carregador;
+# o assistant-api lê a chave apenas do Consul. Sem chave, a busca responde em modo degradado.
+put_external "config/assistant-api/assistant.gemini.api-key" "GEMINI_API_KEY"
 
 # ==========================================================
 # OBSERVABILIDADE - MÉTRICAS E TRACING

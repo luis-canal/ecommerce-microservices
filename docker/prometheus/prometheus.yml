@@ -45,6 +45,14 @@ scrape_configs:
       - targets: ['order-api:8300']
 
   # ========================================================
+  # ASSISTANT API
+  # ========================================================
+  - job_name: 'assistant-api'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets: ['assistant-api:8900']
+
+  # ========================================================
   # CART API
   # ========================================================
   - job_name: 'cart-api'

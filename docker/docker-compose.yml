@@ -27,7 +27,7 @@ services:
     volumes:
       - ./consul/config/load-config.sh:/scripts/load-config.sh:ro
       - auth_internal_secret:/run/secrets
-    # Credenciais externas (STORAGE_*, STRIPE_*, PAYMENT_*_URL), cadastradas no Consul pelo load-config.sh.
+    # Credenciais externas (STORAGE_*, STRIPE_*, PAYMENT_*_URL, GEMINI_API_KEY), cadastradas no Consul pelo load-config.sh.
     # Vêm de docker/.env, que não é versionado e é lido somente por este container.
     env_file:
       - path: .env
