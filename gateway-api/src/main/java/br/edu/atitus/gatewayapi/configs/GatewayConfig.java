@@ -66,6 +66,9 @@ public class GatewayConfig {
                 .route("payment-api-ws", route -> route
                         .path("/ws/payments", "/ws/payments/**")
                         .uri("lb://payment-api"))
+                .route("assistant-api-ws", route -> route
+                        .path("/ws/assistant", "/ws/assistant/**")
+                        .uri("lb://assistant-api"))
                 .build();
     }
 }
