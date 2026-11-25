@@ -490,24 +490,14 @@ O Consul configurado com `-dev` é para desenvolvimento local; ele não persiste
 
 ### Dados de teste
 
-Os bancos são locais de cada pessoa. As migrations já criam:
-
-- **Catálogo:** categorias, subcategorias e 24 produtos ativos (`product-api`).
-- **Administrador:** `admin@admin.dev`, senha de desenvolvimento `teste` (`auth-api`). Use somente em ambiente local.
-
-O **estoque não tem seed**: um produto sem estoque cadastrado não pode ir para o carrinho (`409` com a mensagem *"A quantidade desejada excede a disponibilidade atual do estoque."*). Com o back-end no ar, rode a partir da raiz do repositório:
+O estoque de demonstração é criado pelo Flyway (veja [Dados de demonstração (seed)](#dados-de-demonstração-seed)). O script `docker/scripts/seed-inventory.sh` é **opcional**: ele serve somente para bancos criados antes do seed do Flyway que ficaram sem estoque. Com o back-end no ar, rode a partir da raiz do repositório:
 
 ```bash
-ADMIN_PASSWORD=teste bash docker/scripts/seed-inventory.sh
+ADMIN_PASSWORD=<senha do administrador> bash docker/scripts/seed-inventory.sh
 ```
 
-O script usa a API pelo Gateway e, para cada produto ativo:
+O script usa a API pelo Gateway, lança uma entrada inicial apenas para produtos ativos sem estoque e pode rodar várias vezes. Requer `bash`, `curl` e Python 3 (no Windows, use o Git Bash).
 
-- sem registro no estoque: registra e lança a entrada inicial;
-- registrado com saldo físico zero: trata como pendente e lança a entrada inicial;
-- registrado com saldo: ignora.
-
-Produtos `MULTI_UNIT` recebem 50 unidades e produtos `SINGLE_UNIT` recebem 1 (o máximo aceito pelo `inventory-api`), com o motivo *"Carga inicial para testes"*. O script pode rodar várias vezes. Sem `ADMIN_PASSWORD`, ele pede a senha sem eco no terminal. Variáveis opcionais: `GATEWAY_URL` (padrão `http://localhost:8080`), `ADMIN_EMAIL`, `SEED_QUANTITY` e `SEED_REASON`. Requer `bash`, `curl` e Python 3 (no Windows, use o Git Bash).
 ## Dados de demonstração (seed)
 
 > **Somente ambiente local de demonstração.** Os dados fictícios são carregados automaticamente pelo Flyway. Não use as credenciais de demonstração em ambientes reais.
