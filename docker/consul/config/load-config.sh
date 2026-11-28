@@ -90,6 +90,22 @@ put "config/product-api/resilience4j.circuitbreaker.instances.currency-api.wait-
 # Exceção ignorada pelo Circuit Breaker
 put "config/product-api/resilience4j.circuitbreaker.instances.currency-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
 
+# Integração com o Inventory API (disponibilidade no catálogo)
+put "config/product-api/product.clients.inventory-api.base-url" "http://inventory-api"
+
+# Retry - Inventory API (espera curta: o catálogo não deve ficar parado esperando o estoque)
+put "config/product-api/resilience4j.retry.instances.inventory-api.max-attempts" "3"
+put "config/product-api/resilience4j.retry.instances.inventory-api.wait-duration" "200ms"
+put "config/product-api/resilience4j.retry.instances.inventory-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
+
+# Circuit Breaker - Inventory API
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.sliding-window-type" "COUNT_BASED"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.sliding-window-size" "5"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.minimum-number-of-calls" "5"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.failure-rate-threshold" "50"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.wait-duration-in-open-state" "30s"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
+
 # Cache - Currency API
 put "config/product-api/spring.cache.type" "caffeine"
 put "config/product-api/spring.cache.cache-names" "currency-api"

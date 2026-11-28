@@ -28,7 +28,7 @@ O projeto é organizado em nove microsserviços:
 
 Todas as requisições externas às APIs devem passar pelo Gateway na porta `8080` (por exemplo, `http://localhost:8080`). As portas próprias dos microsserviços são internas à rede Docker para descoberta e comunicação entre serviços; não as utilize como portas de entrada para clientes.
 
-O catálogo também se comunica com o serviço de moedas quando precisa apresentar um produto em uma moeda diferente da original.
+O catálogo também se comunica com o serviço de moedas quando precisa apresentar um produto em uma moeda diferente da original, e com o `inventory-api` para informar a disponibilidade de estoque nas consultas de produtos.
 
 ```text
 CLIENTE -> GATEWAY API -> CART API -> PRODUCT API -> CURRENCY API -> BANCO CENTRAL (PTAX)
@@ -111,6 +111,7 @@ Responsável pela consulta e pelo ciclo de vida dos produtos do catálogo.
 - Edição, desativação e reativação de produtos restritas a administradores.
 - Classificação dos produtos como unitários ou multi-unitários; o controle das quantidades é responsabilidade do `inventory-api`.
 - Produtos inativos não são exibidos nas consultas públicas.
+- Cada produto informa a disponibilidade de estoque (`availableQuantity` e `inStock`), com filtro opcional `inStock=true`. Veja [Disponibilidade de estoque no catálogo](#disponibilidade-de-estoque-no-catálogo).
 - Administradores listam e consultam produtos inativos por `GET /ws/products?status=INACTIVE|ALL` e `GET /ws/products/{id}`; sem `status`, a listagem administrativa é idêntica à pública. `INACTIVE` traz produtos com `active = false`; um produto ativo em categoria/subcategoria inativa aparece somente em `ALL`. Detalhes em [API.md](./API.md#listar-produtos-administrador-incluindo-inativos).
 - Administradores podem listar categorias e subcategorias ativas e inativas com paginação por `GET /ws/categories`, `GET /ws/subcategories` e `GET /ws/categories/{id}/subcategories`. Detalhes em [API.md](./API.md#listar-todas-as-categorias-administrador).
 - Validação de campos obrigatórios e preços positivos.
@@ -121,7 +122,7 @@ Responsável pela consulta e pelo ciclo de vida dos produtos do catálogo.
 
 | Método | Endpoint | Descrição |
 |---|---|---|
-| GET | `/products` | Pesquisa, filtra e ordena produtos com paginação |
+| GET | `/products` | Pesquisa, filtra e ordena produtos com paginação; `inStock=true` traz somente os disponíveis |
 | GET | `/products/{id}` | Consulta produto por ID |
 | POST | `/ws/products` | Cadastra produto (administrador) |
 | PUT | `/ws/products/{id}` | Edita dados permitidos (administrador) |
@@ -154,6 +155,37 @@ Exemplo:
 GET /products?name=cuia&categoryId=2&subcategoryId=7&minPrice=50&maxPrice=100&sort=price,asc&page=0&size=10
 ```
 
+#### Disponibilidade de estoque no catálogo
+
+`GET /products` e `GET /products/{id}` acrescentam dois campos a cada produto, sem alterar os já existentes:
+
+| Campo | Significado |
+|---|---|
+| `availableQuantity` | Quantidade física menos quantidade reservada, o mesmo cálculo do `inventory-api`. Produto sem registro de estoque: `0`. |
+| `inStock` | `true` quando `availableQuantity` é pelo menos `1`; `false` caso contrário. |
+
+| `inStock` | Como o front deve tratar |
+|---|---|
+| `true` | Disponível. |
+| `false` | Esgotado. |
+| `null` | Estoque não consultado: não afirmar que há nem que não há estoque. |
+
+Sem filtro, o catálogo continua listando todos os produtos ativos, inclusive os esgotados. Com `inStock=true`, retorna somente produtos ativos com pelo menos uma unidade disponível, com `totalElements` e `totalPages` já filtrados. `inStock=false` ou o parâmetro ausente não filtram.
+
+```http
+GET /products?inStock=true&sort=name,asc&page=0&size=10
+```
+
+**Comunicação com o `inventory-api`:**
+
+- Cada requisição ao catálogo faz uma única consulta em lote, nunca uma por produto, autenticada com a credencial serviço-a-serviço (`X-Service-Token`). Sem o filtro, o `product-api` envia os IDs da página para `POST /ws/inventory/availability/lookup`. Com o filtro, busca em `GET /ws/inventory/availability/in-stock` os produtos com saldo e restringe a esses IDs a própria consulta ao banco, porque o estoque fica em outro banco de dados.
+- A disponibilidade não é armazenada em cache, pois muda a cada reserva.
+- A consulta usa Retry (3 tentativas, 200 ms de espera) e Circuit Breaker (janela de 5 chamadas, abre com 50% de falhas e fica aberto por 30 s), com timeouts de 1 s para conexão e leitura. As propriedades `resilience4j.*.instances.inventory-api` são cadastradas no Consul por `docker/consul/config/load-config.sh`.
+- **Estoque indisponível:** o catálogo continua respondendo normalmente, com `availableQuantity: null` e `inStock: null`. Nesse caso o filtro `inStock=true` **não é aplicado**: todos os produtos ativos são retornados, e o front identifica a situação pelo `null`.
+- O filtro envia ao banco a lista de IDs com saldo. É adequado ao tamanho atual do catálogo; com dezenas de milhares de produtos, o saldo precisaria ser replicado no `product-api`.
+
+Detalhes em [API.md](./API.md#disponibilidade-de-estoque-availablequantity-e-instock).
+
 Para consultar um produto específico com o preço convertido:
 
 ```http
@@ -165,6 +197,7 @@ GET /products/1?targetCurrency=USD
 Responsável pela quantidade física, disponibilidade comercial do estoque, histórico de movimentações e ciclo de vida das reservas iniciadas pelo checkout.
 
 - Calcula disponibilidade como quantidade física menos quantidade reservada.
+- Fornece ao catálogo consultas internas em lote de disponibilidade, protegidas por credencial de serviço.
 - Impede reservas acima do saldo disponível com operações transacionais e bloqueios no banco.
 - Diferencia produtos `SINGLE_UNIT` e `MULTI_UNIT`; o tipo é consultado no `product-api`.
 - Registra entradas, saídas manuais, ajustes e baixas de reservas em um histórico imutável de movimentações.

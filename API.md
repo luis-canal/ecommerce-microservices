@@ -208,6 +208,8 @@ Consulta a taxa de conversão entre dois códigos de moeda. Os parâmetros `sour
 
 Lista produtos ativos em páginas. Também exclui produtos cuja subcategoria ou categoria esteja inativa.
 
+Cada item informa a [disponibilidade de estoque](#disponibilidade-de-estoque-availablequantity-e-instock); produtos esgotados aparecem na lista, a menos que `inStock=true` seja enviado.
+
 Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui é ignorado e o resultado continua contendo somente produtos ativos. Para listar produtos inativos, use [`GET /ws/products`](#listar-produtos-administrador-incluindo-inativos) (administrador).
 
 **Autenticação:** Não.
@@ -223,6 +225,7 @@ Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui 
 | `subcategoryId` | integer (`Long`) | Não | Filtra pelo ID da subcategoria. |
 | `minPrice` | number (`BigDecimal`) | Não | Preço mínimo inclusivo, não negativo; sempre interpretado em BRL. |
 | `maxPrice` | number (`BigDecimal`) | Não | Preço máximo inclusivo, não negativo e maior ou igual a `minPrice`; sempre interpretado em BRL. |
+| `inStock` | boolean | Não | `true` retorna somente produtos ativos com `availableQuantity >= 1`, com `totalElements`/`totalPages` já filtrados. `false` ou ausente: sem filtro de estoque. Não é aplicado se o estoque estiver indisponível. |
 | `targetCurrency` | string | Não | Moeda dos preços convertidos na resposta. Padrão: `BRL`. |
 | `page` | integer | Não | Página baseada em zero. Padrão: `0`. |
 | `size` | integer | Não | Itens por página. Padrão: `10`. |
@@ -260,7 +263,9 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 75.0
+      "convertedPrice": 75.0,
+      "availableQuantity": 1,
+      "inStock": true
     }
   ],
   "pageable": {
@@ -282,9 +287,67 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
 
 | Status | Quando ocorre | Exemplo de corpo atual |
 |---|---|---|
-| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"` ou `"Parâmetro inválido: minPrice."` |
+| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"`, `"Parâmetro inválido: minPrice."` ou `"Parâmetro inválido: inStock."` |
 | `503 Service Unavailable` | Não foi possível obter conversão para BRL necessária aos filtros ou à ordenação por preço. | `"Não foi possível converter os preços para BRL"` (texto simples) |
 | `500 Internal Server Error` | Outra falha inesperada no serviço. | `"Ocorreu um erro interno. Tente novamente mais tarde."` |
+
+### Disponibilidade de estoque (`availableQuantity` e `inStock`)
+
+Campos acrescentados a cada produto de `GET /products` e `GET /products/{id}`. Os demais campos não mudaram. As respostas de `GET /ws/products` e `GET /ws/products/{id}` usam o mesmo formato e também os trazem; o filtro `inStock`, porém, existe somente em `GET /products`.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `availableQuantity` | integer ou `null` | Quantidade física menos quantidade reservada (mesmo cálculo do `inventory-api`). `0` quando não há registro de estoque. |
+| `inStock` | boolean ou `null` | `true` quando `availableQuantity >= 1`. |
+
+| Situação | `availableQuantity` | `inStock` |
+|---|---:|---|
+| Há unidades disponíveis (exemplo: 7) | `7` | `true` |
+| Estoque zerado ou totalmente reservado | `0` | `false` |
+| Produto sem registro de estoque | `0` | `false` |
+| `inventory-api` indisponível ou com erro | `null` | `null` |
+
+A disponibilidade reflete o momento da consulta: não há cache nem reserva de estoque, e a validação definitiva continua no checkout.
+
+```bash
+# Somente produtos disponíveis
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'sort=name,asc' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
+
+# Disponibilidade de um produto
+curl -i 'http://localhost:8080/products/17?targetCurrency=BRL' \
+  -H 'Accept: application/json'
+```
+
+#### Comportamento com o estoque indisponível
+
+Se o `inventory-api` não responder (fora do ar, timeout, erro ou circuito aberto):
+
+- `GET /products` e `GET /products/{id}` continuam respondendo normalmente (`200 OK`);
+- `availableQuantity` e `inStock` vêm como `null`;
+- `inStock=true` **não é aplicado**: a listagem traz todos os produtos ativos, e `totalElements`/`totalPages` correspondem a essa lista sem filtro de estoque.
+
+O front deve tratar `null` como "disponibilidade não informada", e não como disponível ou esgotado. O `product-api` tenta a consulta 3 vezes (200 ms de espera, timeout de 1 s) e, com o circuito aberto, responde sem chamar o estoque por 30 s; depois disso volta a consultar.
+
+Exemplo, omitindo os demais campos:
+
+```json
+{
+  "content": [
+    {
+      "id": 17,
+      "name": "Cuia artesanal",
+      "availableQuantity": null,
+      "inStock": null
+    }
+  ],
+  "totalElements": 1
+}
+```
 
 ### Buscar produto por ID
 
@@ -340,7 +403,9 @@ Mesmo formato do item em [listar produtos](#listar-pesquisar-filtrar-e-ordenar-p
   "environment": "Product API running in port 8080",
   "promotionMessage": "Nenhuma Promoção Ativa",
   "targetCurrency": "USD",
-  "convertedPrice": 15.0
+  "convertedPrice": 15.0,
+  "availableQuantity": 1,
+  "inStock": true
 }
 ```
 
@@ -583,7 +648,9 @@ Mesmo formato de página de `GET /products`. Exemplo de item de produto inativo:
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 80.0
+      "convertedPrice": 80.0,
+      "availableQuantity": 0,
+      "inStock": false
     }
   ],
   "totalElements": 1,
@@ -1100,7 +1167,9 @@ As rotas administrativas exigem JWT de administrador. Consultas de disponibilida
 | `GET /ws/inventory/{productId}` | Administrador | Consulta saldo, tipo, limite de estoque baixo e timestamps. |
 | `GET /ws/inventory` | Administrador | Lista com paginação e filtros `productType` e `lowStock`. |
 | `GET /ws/inventory/{productId}/availability` | Serviço interno | Consulta saldo e disponibilidade de um produto. |
-| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos. |
+| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos; responde `404` se algum não tiver registro. |
+| `POST /ws/inventory/availability/lookup` | Serviço interno | Consulta disponibilidade de até 2000 produtos, omitindo os sem registro. Usada pelo catálogo. |
+| `GET /ws/inventory/availability/in-stock` | Serviço interno | Lista os registros com `availableQuantity >= 1`. Usada pelo filtro `inStock=true` do catálogo. |
 
 O endpoint de disponibilidade retorna o mesmo formato da consulta administrativa:
 
@@ -1127,6 +1196,8 @@ Consulta em lote:
 ```
 
 IDs duplicados, inválidos, lista vazia ou mais de 500 IDs resultam em `400 Bad Request` com uma mensagem como `"A lista de productIds não pode conter duplicados."`; se algum estoque não estiver cadastrado, a resposta é `404 Not Found` com `"Estoque não encontrado para: [101, 102]"`.
+
+A consulta `POST /ws/inventory/availability/lookup` recebe o mesmo corpo e aplica as mesmas validações da consulta em lote, mas aceita até 2000 IDs e responde `200 OK` somente com os produtos encontrados (`[]` se nenhum tiver registro). `GET /ws/inventory/availability/in-stock` não recebe parâmetros. Ambas retornam uma lista no formato de disponibilidade acima.
 
 ### Administrar quantidades
 
@@ -2079,6 +2150,16 @@ curl -i -G 'http://localhost:8080/products' \
   --data-urlencode 'targetCurrency=BRL'
 ```
 
+**`GET /products?inStock=true`** — Lista somente produtos ativos com estoque disponível.
+
+```bash
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
+```
+
 **`GET /products/{id}?targetCurrency=USD`** — Consulta um produto público pelo ID.
 
 ```bash
@@ -2300,6 +2381,22 @@ curl -i -X POST 'http://localhost:8080/ws/inventory/availability/batch' \
   -H 'X-Service-Token: <SERVICE_TOKEN>' \
   -H 'Content-Type: application/json' -H 'Accept: application/json' \
   --data '{"productIds":[101,102]}'
+```
+
+**`POST /ws/inventory/availability/lookup`** — Consulta em lote usada pelo catálogo; omite produtos sem registro. Não usar no frontend.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/availability/lookup' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"productIds":[101,102]}'
+```
+
+**`GET /ws/inventory/availability/in-stock`** — Lista produtos com saldo disponível; não usar no frontend.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/availability/in-stock' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
 ```
 
 **`POST /ws/inventory/{productId}/registration`** — Registra produto no estoque; exige JWT de administrador. Não envia corpo.
@@ -2725,7 +2822,7 @@ curl -i -X GET 'http://localhost:8080/ws/currencies?source=USD&target=BRL' \
 
 ## Resultado da conferência com o Gateway
 
-A configuração atual do Gateway roteia 79 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 19 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics e 5 de pagamentos. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
+A configuração atual do Gateway roteia 81 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 21 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics e 5 de pagamentos. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
 
 Diferenças e limites confirmados:
 

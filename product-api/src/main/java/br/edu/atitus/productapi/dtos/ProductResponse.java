@@ -26,7 +26,11 @@ public record ProductResponse(
         String environment,
         String promotionMessage,
         String targetCurrency,
-        BigDecimal convertedPrice
+        BigDecimal convertedPrice,
+
+        // Nulos quando a disponibilidade não pôde ser consultada no inventory-api.
+        Long availableQuantity,
+        Boolean inStock
 ) {
     public static ProductResponse fromEntity(ProductEntity entity, List<ProductImageResponse> images, String environment, String promotionMessage, String targetCurrency, BigDecimal convertedPrice) {
         var subcategory = entity.getSubcategory();
@@ -51,7 +55,20 @@ public record ProductResponse(
                 environment,
                 promotionMessage,
                 targetCurrency,
-                convertedPrice
+                convertedPrice,
+                null,
+                null
+        );
+    }
+
+    /** Cópia com a disponibilidade; null significa que o estoque não pôde ser consultado. */
+    public ProductResponse withAvailability(Long quantity) {
+        return new ProductResponse(
+                id, name, brand, model, description, currency, price, image, images,
+                subcategoryId, subcategoryName, categoryId, categoryName, productType, active,
+                environment, promotionMessage, targetCurrency, convertedPrice,
+                quantity,
+                quantity == null ? null : quantity >= 1
         );
     }
 

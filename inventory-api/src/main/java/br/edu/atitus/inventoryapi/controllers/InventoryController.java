@@ -77,6 +77,18 @@ public class InventoryController {
         return ResponseEntity.ok(inventoryService.getAvailability(request));
     }
 
+    @PostMapping("/availability/lookup")
+    public ResponseEntity<List<InventoryResponse>> lookupAvailability(
+            @RequestBody AvailabilityBatchRequest request
+    ) {
+        return ResponseEntity.ok(inventoryService.lookupAvailability(request));
+    }
+
+    @GetMapping("/availability/in-stock")
+    public ResponseEntity<List<InventoryResponse>> getInStock() {
+        return ResponseEntity.ok(inventoryService.getInStock());
+    }
+
     @GetMapping("/analytics/summary")
     public ResponseEntity<InventoryAnalyticsSummary> analyticsSummary() {
         return ResponseEntity.ok(inventoryService.getAnalyticsSummary());
