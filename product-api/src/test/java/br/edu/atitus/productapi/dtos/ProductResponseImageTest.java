@@ -39,7 +39,7 @@ class ProductResponseImageTest {
     }
 
     @Test
-    void publicResponseKeepsEveryOldKeyAndOnlyAddsImages() {
+    void publicResponseKeepsEveryOldKeyAndOnlyAddsNewOnes() {
         // Chaves do ProductResponse antes da funcionalidade de imagens.
         var oldKeys = java.util.List.of("id", "name", "brand", "model", "description", "currency", "price", "image",
                 "subcategoryId", "subcategoryName", "categoryId", "categoryName", "productType", "active",
@@ -51,6 +51,8 @@ class ProductResponseImageTest {
         json.properties().forEach(entry -> newKeys.add(entry.getKey()));
         var expected = new java.util.ArrayList<>(oldKeys);
         expected.add(expected.indexOf("image") + 1, "images");
+        expected.add("availableQuantity");
+        expected.add("inStock");
         assertEquals(expected, newKeys);
     }
 

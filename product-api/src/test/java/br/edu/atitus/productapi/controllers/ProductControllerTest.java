@@ -52,6 +52,7 @@ class ProductControllerTest {
                 34L,
                 new BigDecimal("50.00"),
                 new BigDecimal("100.00"),
+                false,
                 pageable
         );
 
@@ -90,6 +91,34 @@ class ProductControllerTest {
 
         verify(service).findById(1L, "BRL");
         verify(service, never()).findByIdForAdmin(any(), any());
+    }
+
+    @Test
+    void forwardsInStockFilterOnlyWhenRequested() throws Exception {
+        when(service.findAll(any(), any(), any())).thenReturn(new PageImpl<>(List.of(), PageRequest.of(0, 10), 0));
+
+        mockMvc.perform(get("/products").param("inStock", "true")).andExpect(status().isOk());
+        mockMvc.perform(get("/products").param("inStock", "false")).andExpect(status().isOk());
+
+        var pageable = PageRequest.of(0, 10, Sort.by("description"));
+        verify(service).findAll(
+                eq(new ProductSearchCriteria(null, null, null, null, null, ProductStatusFilter.ACTIVE, true, null)),
+                eq(pageable),
+                eq("BRL")
+        );
+        verify(service).findAll(
+                eq(new ProductSearchCriteria(null, null, null, null, null)),
+                eq(pageable),
+                eq("BRL")
+        );
+    }
+
+    @Test
+    void returnsBadRequestForMalformedInStockParameter() throws Exception {
+        mockMvc.perform(get("/products").param("inStock", "talvez"))
+                .andExpect(status().isBadRequest())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                        .string("Parâmetro inválido: inStock."));
     }
 
     @Test

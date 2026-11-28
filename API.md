@@ -208,6 +208,8 @@ Consulta a taxa de conversão entre dois códigos de moeda. Os parâmetros `sour
 
 Lista produtos ativos em páginas. Também exclui produtos cuja subcategoria ou categoria esteja inativa.
 
+Cada item informa a [disponibilidade de estoque](#disponibilidade-de-estoque-availablequantity-e-instock); produtos esgotados aparecem na lista, a menos que `inStock=true` seja enviado.
+
 Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui é ignorado e o resultado continua contendo somente produtos ativos. Para listar produtos inativos, use [`GET /ws/products`](#listar-produtos-administrador-incluindo-inativos) (administrador).
 
 **Autenticação:** Não.
@@ -223,6 +225,7 @@ Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui 
 | `subcategoryId` | integer (`Long`) | Não | Filtra pelo ID da subcategoria. |
 | `minPrice` | number (`BigDecimal`) | Não | Preço mínimo inclusivo, não negativo; sempre interpretado em BRL. |
 | `maxPrice` | number (`BigDecimal`) | Não | Preço máximo inclusivo, não negativo e maior ou igual a `minPrice`; sempre interpretado em BRL. |
+| `inStock` | boolean | Não | `true` retorna somente produtos ativos com `availableQuantity >= 1`, com `totalElements`/`totalPages` já filtrados. `false` ou ausente: sem filtro de estoque. Não é aplicado se o estoque estiver indisponível. |
 | `targetCurrency` | string | Não | Moeda dos preços convertidos na resposta. Padrão: `BRL`. |
 | `page` | integer | Não | Página baseada em zero. Padrão: `0`. |
 | `size` | integer | Não | Itens por página. Padrão: `10`. |
@@ -260,7 +263,9 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 75.0
+      "convertedPrice": 75.0,
+      "availableQuantity": 1,
+      "inStock": true
     }
   ],
   "pageable": {
@@ -282,9 +287,67 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
 
 | Status | Quando ocorre | Exemplo de corpo atual |
 |---|---|---|
-| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"` ou `"Parâmetro inválido: minPrice."` |
+| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"`, `"Parâmetro inválido: minPrice."` ou `"Parâmetro inválido: inStock."` |
 | `503 Service Unavailable` | Não foi possível obter conversão para BRL necessária aos filtros ou à ordenação por preço. | `"Não foi possível converter os preços para BRL"` (texto simples) |
 | `500 Internal Server Error` | Outra falha inesperada no serviço. | `"Ocorreu um erro interno. Tente novamente mais tarde."` |
+
+### Disponibilidade de estoque (`availableQuantity` e `inStock`)
+
+Campos acrescentados a cada produto de `GET /products` e `GET /products/{id}`. Os demais campos não mudaram. As respostas de `GET /ws/products` e `GET /ws/products/{id}` usam o mesmo formato e também os trazem; o filtro `inStock`, porém, existe somente em `GET /products`.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `availableQuantity` | integer ou `null` | Quantidade física menos quantidade reservada (mesmo cálculo do `inventory-api`). `0` quando não há registro de estoque. |
+| `inStock` | boolean ou `null` | `true` quando `availableQuantity >= 1`. |
+
+| Situação | `availableQuantity` | `inStock` |
+|---|---:|---|
+| Há unidades disponíveis (exemplo: 7) | `7` | `true` |
+| Estoque zerado ou totalmente reservado | `0` | `false` |
+| Produto sem registro de estoque | `0` | `false` |
+| `inventory-api` indisponível ou com erro | `null` | `null` |
+
+A disponibilidade reflete o momento da consulta: não há cache nem reserva de estoque, e a validação definitiva continua no checkout.
+
+```bash
+# Somente produtos disponíveis
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'sort=name,asc' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
+
+# Disponibilidade de um produto
+curl -i 'http://localhost:8080/products/17?targetCurrency=BRL' \
+  -H 'Accept: application/json'
+```
+
+#### Comportamento com o estoque indisponível
+
+Se o `inventory-api` não responder (fora do ar, timeout, erro ou circuito aberto):
+
+- `GET /products` e `GET /products/{id}` continuam respondendo normalmente (`200 OK`);
+- `availableQuantity` e `inStock` vêm como `null`;
+- `inStock=true` **não é aplicado**: a listagem traz todos os produtos ativos, e `totalElements`/`totalPages` correspondem a essa lista sem filtro de estoque.
+
+O front deve tratar `null` como "disponibilidade não informada", e não como disponível ou esgotado. O `product-api` tenta a consulta 3 vezes (200 ms de espera, timeout de 1 s) e, com o circuito aberto, responde sem chamar o estoque por 30 s; depois disso volta a consultar.
+
+Exemplo, omitindo os demais campos:
+
+```json
+{
+  "content": [
+    {
+      "id": 17,
+      "name": "Cuia artesanal",
+      "availableQuantity": null,
+      "inStock": null
+    }
+  ],
+  "totalElements": 1
+}
+```
 
 ### Buscar produto por ID
 
@@ -340,7 +403,9 @@ Mesmo formato do item em [listar produtos](#listar-pesquisar-filtrar-e-ordenar-p
   "environment": "Product API running in port 8080",
   "promotionMessage": "Nenhuma Promoção Ativa",
   "targetCurrency": "USD",
-  "convertedPrice": 15.0
+  "convertedPrice": 15.0,
+  "availableQuantity": 1,
+  "inStock": true
 }
 ```
 
@@ -583,7 +648,9 @@ Mesmo formato de página de `GET /products`. Exemplo de item de produto inativo:
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 80.0
+      "convertedPrice": 80.0,
+      "availableQuantity": 0,
+      "inStock": false
     }
   ],
   "totalElements": 1,
@@ -1100,7 +1167,9 @@ As rotas administrativas exigem JWT de administrador. Consultas de disponibilida
 | `GET /ws/inventory/{productId}` | Administrador | Consulta saldo, tipo, limite de estoque baixo e timestamps. |
 | `GET /ws/inventory` | Administrador | Lista com paginação e filtros `productType` e `lowStock`. |
 | `GET /ws/inventory/{productId}/availability` | Serviço interno | Consulta saldo e disponibilidade de um produto. |
-| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos. |
+| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos; responde `404` se algum não tiver registro. |
+| `POST /ws/inventory/availability/lookup` | Serviço interno | Consulta disponibilidade de até 2000 produtos, omitindo os sem registro. Usada pelo catálogo. |
+| `GET /ws/inventory/availability/in-stock` | Serviço interno | Lista os registros com `availableQuantity >= 1`. Usada pelo filtro `inStock=true` do catálogo. |
 
 O endpoint de disponibilidade retorna o mesmo formato da consulta administrativa:
 
@@ -1127,6 +1196,8 @@ Consulta em lote:
 ```
 
 IDs duplicados, inválidos, lista vazia ou mais de 500 IDs resultam em `400 Bad Request` com uma mensagem como `"A lista de productIds não pode conter duplicados."`; se algum estoque não estiver cadastrado, a resposta é `404 Not Found` com `"Estoque não encontrado para: [101, 102]"`.
+
+A consulta `POST /ws/inventory/availability/lookup` recebe o mesmo corpo e aplica as mesmas validações da consulta em lote, mas aceita até 2000 IDs e responde `200 OK` somente com os produtos encontrados (`[]` se nenhum tiver registro). `GET /ws/inventory/availability/in-stock` não recebe parâmetros. Ambas retornam uma lista no formato de disponibilidade acima.
 
 ### Administrar quantidades
 
@@ -1372,7 +1443,7 @@ O detalhe administrativo inclui cliente, itens/snapshots, endereço, valores, es
 
 ### Transições internas e pagamento
 
-Um serviço confiável deve chamar diretamente o Order API pela rede interna com `X-Service-Token`. O endpoint de confirmação só deve ser chamado pelo fluxo responsável depois que o pagamento tiver sido aprovado: esse fluxo é o Payment API, que chama `confirm` ao receber do Stripe a notificação de pagamento aprovado (ou, no [modo simulado](#modo-simulado), durante o próprio checkout) e `cancel` quando o pagamento é recusado ou a sessão expira (ver [Pagamentos](#pagamentos)). O segredo não deve ser enviado ao aplicativo cliente; pelo Gateway, essas rotas respondem `401 Unauthorized`.
+Um serviço confiável deve chamar diretamente o Order API pela rede interna com `X-Service-Token`. O endpoint de confirmação só deve ser chamado pelo fluxo responsável depois que o pagamento tiver sido aprovado: esse fluxo é o Payment API, que chama `confirm` durante o próprio checkout no [modo simulado](#modo-simulado) (padrão) ou ao receber a notificação de pagamento aprovado no [modo Stripe](#modo-stripe), no qual também chama `cancel` quando o pagamento é recusado ou a sessão expira. O segredo não deve ser enviado ao aplicativo cliente; pelo Gateway, essas rotas respondem `401 Unauthorized`.
 
 | Método e rota interna | Efeito |
 |---|---|
@@ -1856,57 +1927,45 @@ Executa a coleta imediatamente, sem aguardar o próximo ciclo, por exemplo depoi
 
 ## Pagamentos
 
-O `payment-api` inicia o pagamento de um pedido, acompanha o estado do pagamento e comunica o resultado ao `order-api`. O Order API não conhece o provedor: a integração fica isolada no Payment API, atrás de uma interface que permite trocar o provedor.
+O `payment-api` inicia o pagamento de um pedido, acompanha o estado do pagamento e comunica o resultado ao `order-api`. O Order API não conhece o provedor: a integração fica isolada no Payment API, atrás da interface `PaymentGateway`.
 
-A propriedade `payment.provider` escolhe o provedor: `simulated` (**padrão acadêmico**, sem credenciais; ver [Modo simulado](#modo-simulado)) ou `stripe` (**Stripe Checkout em modo de teste**). Os endpoints e o formato das respostas são os mesmos nos dois modos. Salvo quando indicado, o texto abaixo descreve o modo `stripe`.
+A propriedade `payment.provider` (variável `PAYMENT_PROVIDER`) escolhe o provedor: `simulated` (**padrão**, sem credenciais; ver [Modo simulado](#modo-simulado)) ou `stripe` (**Stripe Checkout em modo de teste**; ver [Modo Stripe](#modo-stripe)). Os endpoints e o formato das respostas são os mesmos nos dois modos. A motivação está em [Decisão de projeto](./README.md#decisão-de-projeto-pagamento-simulado-por-padrão).
 
 Regras gerais:
 
 - O valor e a moeda vêm **sempre** do Order API (`totalAmount`, com frete). O frontend não envia preço nem total.
-- O cliente paga na página hospedada do Stripe (`checkoutUrl`); a loja nunca recebe dados de cartão.
-- O pagamento só é aprovado pelo **webhook** assinado do Stripe. O retorno do navegador para a página de sucesso **não** aprova nada: o frontend apenas consulta o status.
-- A chave secreta do Stripe fica somente no servidor, em variável de ambiente, e precisa ser de teste (`sk_test_` ou `rk_test_`).
+- A loja nunca recebe dados de cartão.
+- O retorno do navegador para a página de sucesso **não** aprova nada: o frontend consulta o status.
+- Há no máximo um pagamento aberto (`CREATED` ou `PENDING`) por pedido.
 
 ### Fluxo recomendado
 
 1. Crie o pedido em `POST /ws/orders`. Ele fica `PENDING_PAYMENT` com reserva de estoque de 10 minutos.
-2. Chame `POST /ws/payments/orders/{orderId}/checkout-session` e redirecione o cliente para o `checkoutUrl` recebido.
-3. Ao terminar, o Stripe redireciona o navegador para `GET /payments/return/success` (ou `/cancel`), que redireciona para o deep link do app com `order_id` (e `session_id`). Veja [Retorno do checkout](#retorno-do-checkout).
-4. Em paralelo, o Stripe notifica o webhook. O Payment API confirma o pedido no Order API e marca o pagamento como `APPROVED`.
-5. Na tela de sucesso, consulte `GET /ws/payments/orders/{orderId}` (com o `order_id` recebido no deep link) até o status deixar de ser `PENDING`.
+2. Chame `POST /ws/payments/orders/{orderId}/checkout-session`. No modo padrão, a resposta já vem `APPROVED`.
+3. Redirecione o cliente para o `checkoutUrl` recebido. Ele termina em [`/payments/return/success`](#retorno-do-checkout), que redireciona para o deep link do app.
+4. Consulte `GET /ws/payments/orders/{orderId}` até o status deixar de ser `PENDING`.
 
-No modo simulado, o frontend segue os mesmos passos; o pagamento já chega `APPROVED` no passo 2 e o passo 4 não existe.
+O frontend segue os mesmos passos no modo Stripe; muda apenas que o pagamento chega `PENDING` no passo 2 e é aprovado depois, pelo webhook.
 
 ### Modo simulado
 
-> **Somente para demonstração acadêmica.** Nenhum valor é cobrado e todo pagamento de um pedido válido é aprovado.
+> **Somente para demonstração acadêmica.** Nenhum valor é cobrado e o pagamento de qualquer pedido válido é aprovado.
 
-Ativo com `payment.provider=simulated` (padrão). Não faz chamadas externas e não exige nenhuma variável do Stripe.
+Ativo com `payment.provider=simulated` (padrão). Não faz chamadas a provedores externos e não exige nenhuma credencial. `POST /ws/payments/orders/{orderId}/checkout-session`:
 
-`POST /ws/payments/orders/{orderId}/checkout-session`:
+1. Valida o pedido no Order API com as [regras do checkout](#iniciar-pagamento).
+2. Cria o pagamento (`CREATED` → `PENDING`) e o aprova na mesma requisição, pelo mesmo processamento do webhook: chama `confirm` no Order API e marca `APPROVED`.
+3. Responde `200 OK` com o `checkoutUrl` apontando para o [retorno de sucesso](#retorno-do-checkout).
 
-1. Valida o pedido no Order API com as mesmas regras: existe, é do cliente, está `PENDING_PAYMENT` e tem reserva suficiente.
-2. Cria o pagamento (`CREATED` → `PENDING`) e o aprova na mesma requisição, pelo mesmo caminho do webhook: chama `confirm` no Order API e marca `APPROVED`.
-3. Responde `200 OK` com o `checkoutUrl` apontando para o [retorno de sucesso](#retorno-do-checkout):
+O endereço do `checkoutUrl` segue esta prioridade:
 
-```json
-{
-  "paymentId": 15,
-  "orderId": 42,
-  "status": "APPROVED",
-  "checkoutUrl": "http://localhost:8080/payments/return/success?session_id=sim_15&order_id=42",
-  "provider": "simulated"
-}
-```
+1. `PAYMENT_SUCCESS_URL`, quando definida (`{CHECKOUT_SESSION_ID}` é substituído; sem o marcador, `session_id` é acrescentado). `order_id` é sempre acrescentado.
+2. O esquema da requisição recebida pelo Payment API e o cabeçalho `Host` (com a porta), que o Gateway preserva (`preserveHostHeader`) nas rotas `/ws/payments/**`. Exemplo: uma chamada a `http://10.0.2.2:8080` devolve uma URL em `http://10.0.2.2:8080`.
+3. `payment.simulated.return-base-url` (padrão `http://localhost:8080`), quando o `Host` está ausente ou não é um `host[:porta]` válido.
 
-- O endereço do `checkoutUrl` segue esta prioridade:
-  1. `PAYMENT_SUCCESS_URL`, quando definida (`{CHECKOUT_SESSION_ID}` é substituído; sem o marcador, `session_id` é acrescentado).
-  2. O esquema da requisição recebida pelo Payment API e o cabeçalho `Host` (com a porta), que o Gateway preserva nas rotas `/ws/payments/**`. Exemplo: uma chamada a `http://10.0.2.2:8080` devolve uma URL em `http://10.0.2.2:8080`.
-  3. `payment.simulated.return-base-url` (padrão `http://localhost:8080`), quando o `Host` está ausente ou não é um `host[:porta]` válido.
 - `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port` e `Forwarded` são ignorados: o Gateway não os encaminha, e o cliente poderia forjá-los. Como o Gateway recebe `http`, atrás de um túnel HTTPS defina `PAYMENT_SUCCESS_URL`.
-- O `checkoutUrl` é gravado quando o pagamento é criado; uma nova tentativa do mesmo pagamento devolve a mesma URL.
+- O `checkoutUrl` é gravado quando o pagamento é criado; uma nova tentativa do mesmo pagamento usa a mesma URL.
 - `PAYMENT_CANCEL_URL` não é usada, pois não há cancelamento pelo cliente.
-- Depois da aprovação o pedido está `CONFIRMED`; uma nova chamada responde `409 Conflict`, como no modo `stripe`. Continua valendo no máximo um pagamento aberto por pedido.
 - Se o Order API falhar na confirmação, a resposta é `502 Bad Gateway` e o pagamento continua `PENDING`. Repetir a chamada conclui o mesmo pagamento.
 - Se o Order API recusar a confirmação (reserva expirada nesse intervalo), a resposta traz `status: REFUNDED` (estorno apenas registrado) e o pedido não é confirmado. Consulte sempre o `status`.
 - O [webhook](#webhook-do-stripe) **não é usado**: `POST /payments/webhook` responde `400 Bad Request`.
@@ -1922,35 +1981,36 @@ POST /ws/payments/orders/42/checkout-session
 Authorization: Bearer <token>
 ```
 
-**Resposta `200 OK`:**
+**Resposta `200 OK`** (modo simulado):
 
 ```json
 {
   "paymentId": 15,
   "orderId": 42,
-  "status": "PENDING",
-  "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_test_...",
-  "provider": "stripe"
+  "status": "APPROVED",
+  "checkoutUrl": "http://localhost:8080/payments/return/success?session_id=sim_15&order_id=42",
+  "provider": "simulated"
 }
 ```
 
-`provider` (`"stripe"` ou `"simulated"`) é um campo opcional que indica qual provedor criou o pagamento; clientes que não o usam podem ignorá-lo.
+No modo Stripe, a resposta tem os mesmos campos ([exemplo](#modo-stripe)).
+
+`provider` (`"simulated"` ou `"stripe"`) indica qual provedor criou o pagamento. É um campo adicional: clientes que não o usam podem ignorá-lo.
 
 Comportamento:
 
 - Valida no Order API que o pedido existe, pertence ao cliente, está `PENDING_PAYMENT` e tem pelo menos `payment.min-reservation-seconds` (padrão 120 segundos) de reserva restante.
-- Cria uma sessão do Stripe Checkout (somente cartão, um item "Pedido #{orderId}" com o total do pedido) válida por cerca de 30 minutos, o mínimo aceito pelo Stripe.
-- Se já existe um pagamento aberto para o pedido, devolve o mesmo `checkoutUrl`, sem criar outra sessão. Se esse pagamento aberto não serve mais (pedido não mais pendente, ou reserva com menos de `payment.min-reservation-seconds` restantes), a sessão é expirada no Stripe, o pagamento passa a `CANCELLED` e as regras acima são reavaliadas; com a reserva no fim, a resposta é `409 Conflict`.
-- Repetir a chamada é seguro: há no máximo um pagamento aberto por pedido, inclusive com requisições simultâneas.
+- Se já existe um pagamento aberto para o pedido e ele ainda serve, ele é reaproveitado, sem criar outra sessão. Se não serve mais (pedido não mais pendente, ou reserva com menos de `payment.min-reservation-seconds` restantes), o pagamento passa a `CANCELLED` e as regras acima são reavaliadas; com a reserva no fim, a resposta é `409 Conflict`.
+- Há no máximo um pagamento aberto por pedido, inclusive com requisições simultâneas. Depois que o pedido está `CONFIRMED`, uma nova chamada responde `409 Conflict`.
 
 | Status | Quando ocorre | Exemplo de resposta |
 |---|---|---|
-| `200 OK` | Sessão criada, ou sessão aberta existente reaproveitada. | — |
+| `200 OK` | Pagamento criado, ou pagamento aberto reaproveitado. | — |
 | `401 Unauthorized` | Sem JWT válido. | `"Token ausente, inválido ou revogado."` |
 | `403 Forbidden` | Usuário autenticado que não é cliente. | `"Somente clientes podem pagar pedidos."` |
 | `404 Not Found` | Pedido inexistente ou de outro cliente. | `"Pedido não encontrado."` |
-| `409 Conflict` | Pedido não está `PENDING_PAYMENT`, a reserva expira em menos de 2 minutos, outra requisição está criando o pagamento neste instante, ou o checkout anterior já foi concluído e está em processamento. | Mensagem específica sobre o estado do pedido ou da reserva. |
-| `502 Bad Gateway` | Stripe ou Order API indisponível. Se a falha foi do Stripe, a tentativa é registrada como `FAILED` e uma nova chamada cria outra. | `"Serviço de pedidos indisponível."`, `"Não foi possível iniciar o pagamento."` ou `"Não foi possível encerrar o pagamento anterior."` |
+| `409 Conflict` | Pedido não está `PENDING_PAYMENT`, a reserva expira em menos de 2 minutos, outra requisição está criando o pagamento neste instante, ou (modo Stripe) o checkout anterior já foi concluído e está em processamento. | Mensagem específica sobre o estado do pedido ou da reserva. |
+| `502 Bad Gateway` | Order API indisponível ou, no modo Stripe, falha no Stripe. Se o Stripe falhar ao criar a sessão, a tentativa é registrada como `FAILED` e uma nova chamada cria outra. | `"Serviço de pedidos indisponível."`, `"Não foi possível iniciar o pagamento."` ou `"Não foi possível encerrar o pagamento anterior."` |
 
 ### Consultar pagamento
 
@@ -1967,9 +2027,9 @@ Exige JWT de cliente. Retorna o pagamento mais recente do pedido do cliente. O f
   "currency": "BRL",
   "checkoutUrl": null,
   "createdAt": "2026-11-18T12:00:05Z",
-  "updatedAt": "2026-11-18T12:01:40Z",
-  "confirmedAt": "2026-11-18T12:01:40Z",
-  "provider": "stripe"
+  "updatedAt": "2026-11-18T12:00:05Z",
+  "confirmedAt": "2026-11-18T12:00:05Z",
+  "provider": "simulated"
 }
 ```
 
@@ -1979,33 +2039,33 @@ Exige JWT de cliente. Retorna o pagamento mais recente do pedido do cliente. O f
 
 **`GET /payments/return/success?session_id=...&order_id=...`** e **`GET /payments/return/cancel?order_id=...`**
 
-Rotas públicas (sem JWT) usadas como `success_url` e `cancel_url` do Stripe e, no modo simulado, como destino do `checkoutUrl`. Respondem `302 Found` para o deep link do app configurado em `PAYMENT_APP_SUCCESS_URL` / `PAYMENT_APP_CANCEL_URL` (padrão `oma://payment/success` e `oma://payment/cancel`) e **não alteram nenhum status**.
+Rotas públicas (sem JWT). No modo simulado, a de sucesso é o destino do `checkoutUrl`; no modo Stripe, as duas são usadas como `success_url` e `cancel_url`. Respondem `302 Found` para o deep link do app configurado em `PAYMENT_APP_SUCCESS_URL` / `PAYMENT_APP_CANCEL_URL` (padrão `oma://payment/success` e `oma://payment/cancel`) e **não alteram nenhum status**.
 
 ```http
-GET /payments/return/success?session_id=cs_test_a1B2&order_id=42
+GET /payments/return/success?session_id=sim_15&order_id=42
 
 HTTP/1.1 302 Found
-Location: oma://payment/success?order_id=42&session_id=cs_test_a1B2
+Location: oma://payment/success?order_id=42&session_id=sim_15
 Cache-Control: no-store
 ```
 
-- O `payment-api` acrescenta `order_id` às URLs de retorno de cada sessão; o app não precisa guardar o pedido antes de abrir o Stripe.
+- O `payment-api` acrescenta `order_id` às URLs de retorno de cada sessão; o app não precisa guardar o pedido antes de abrir o `checkoutUrl`.
 - O destino vem só da configuração. Da requisição seguem apenas `order_id` (número positivo) e `session_id` (`cs_...` ou `sim_...`); valores com outro formato são descartados.
 - Use o `order_id` para consultar o pagamento. O `session_id` é apenas informativo.
 
 ### Estados e transições
 
-Os estados do pagamento são próprios e separados dos estados do pedido. As transições são controladas pelo backend a partir dos eventos validados do Stripe; estados finais não mudam, e eventos atrasados ou duplicados são ignorados. A única exceção é a aprovação que chega para um pagamento já `FAILED`, `EXPIRED` ou `CANCELLED`: o valor foi capturado e não será honrado, então é estornado e o pagamento passa a `REFUNDED`.
+Os estados do pagamento são próprios e separados dos estados do pedido, e são os mesmos nos dois modos. As transições são controladas pelo backend a partir do resultado informado pelo provedor; estados finais não mudam, e eventos atrasados ou duplicados são ignorados. A única exceção é a aprovação que chega para um pagamento já `FAILED`, `EXPIRED` ou `CANCELLED`: o pagamento não será honrado, então é estornado e passa a `REFUNDED`.
 
 | Estado | Significado |
 |---|---|
-| `CREATED` | Tentativa registrada; a sessão no Stripe está sendo criada. |
-| `PENDING` | Sessão criada; aguardando o cliente ou a confirmação do Stripe. |
+| `CREATED` | Tentativa registrada; a sessão no provedor está sendo criada. |
+| `PENDING` | Sessão criada; aguardando a confirmação (no modo Stripe, do cliente e do webhook). |
 | `APPROVED` | Pago e pedido confirmado. Final. |
-| `FAILED` | Falha ao criar a sessão ou pagamento recusado. Final (salvo estorno). |
-| `EXPIRED` | Sessão expirou sem pagamento. Final (salvo estorno). |
+| `FAILED` | Falha ao criar a sessão ou, no modo Stripe, pagamento recusado. Final (salvo estorno). |
+| `EXPIRED` | Sessão expirou sem pagamento (modo Stripe). Final (salvo estorno). |
 | `CANCELLED` | Substituído por um novo checkout porque o anterior não servia mais. Final (salvo estorno). |
-| `REFUNDED` | Pago depois que o pedido deixou de aceitar pagamento; estornado. Final. |
+| `REFUNDED` | Aprovado depois que o pedido deixou de aceitar pagamento; estornado (no modo simulado, apenas registrado). Final. |
 
 | De | Para |
 |---|---|
@@ -2013,7 +2073,28 @@ Os estados do pagamento são próprios e separados dos estados do pedido. As tra
 | `PENDING` | `APPROVED`, `FAILED`, `EXPIRED`, `CANCELLED`, `REFUNDED` |
 | `FAILED`, `EXPIRED`, `CANCELLED` | `REFUNDED` (somente ao receber aprovação depois do encerramento) |
 
-### Webhook do Stripe
+### Modo Stripe
+
+Alternativa opcional, ativa com `payment.provider=stripe`. A configuração (chaves de teste, webhook e URLs de retorno) está no [README](./README.md#modo-stripe-opcional).
+
+- O cliente paga na página hospedada do Stripe (`checkoutUrl`), somente com cartão. A sessão tem um item "Pedido #{orderId}" com o total do pedido e vale por cerca de 30 minutos, o mínimo aceito pelo Stripe.
+- O pagamento só é aprovado pelo **webhook** assinado do Stripe.
+- A chave secreta fica somente no servidor e precisa ser de teste (`sk_test_` ou `rk_test_`).
+- Quando um pagamento aberto não serve mais, a sessão é expirada no Stripe antes de o pagamento passar a `CANCELLED`.
+
+Resposta do checkout neste modo:
+
+```json
+{
+  "paymentId": 15,
+  "orderId": 42,
+  "status": "PENDING",
+  "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_test_...",
+  "provider": "stripe"
+}
+```
+
+#### Webhook do Stripe
 
 **`POST /payments/webhook`**
 
@@ -2044,7 +2125,7 @@ Garantias:
 | `400 Bad Request` | Assinatura ausente ou inválida, ou corpo que não é um evento do Stripe. | `"Assinatura ou evento do webhook inválido."` |
 | `500 Internal Server Error` | Falha de infraestrutura; nada é gravado e o Stripe reenviará. | `"Não foi possível processar o webhook. O evento será reenviado."` |
 
-### Pagamento aprovado tardiamente
+#### Pagamento aprovado tardiamente
 
 A reserva de estoque dura 10 minutos, mas a sessão do Stripe dura no mínimo 30. O cliente pode, portanto, pagar depois que a reserva expirou. Nesse caso o pedido não pode ser confirmado sem estoque:
 
@@ -2121,6 +2202,16 @@ curl -i -G 'http://localhost:8080/products' \
   --data-urlencode 'page=0' \
   --data-urlencode 'size=10' \
   --data-urlencode 'targetCurrency=BRL'
+```
+
+**`GET /products?inStock=true`** — Lista somente produtos ativos com estoque disponível.
+
+```bash
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
 ```
 
 **`GET /products/{id}?targetCurrency=USD`** — Consulta um produto público pelo ID.
@@ -2346,6 +2437,22 @@ curl -i -X POST 'http://localhost:8080/ws/inventory/availability/batch' \
   --data '{"productIds":[101,102]}'
 ```
 
+**`POST /ws/inventory/availability/lookup`** — Consulta em lote usada pelo catálogo; omite produtos sem registro. Não usar no frontend.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/availability/lookup' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"productIds":[101,102]}'
+```
+
+**`GET /ws/inventory/availability/in-stock`** — Lista produtos com saldo disponível; não usar no frontend.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/availability/in-stock' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
 **`POST /ws/inventory/{productId}/registration`** — Registra produto no estoque; exige JWT de administrador. Não envia corpo.
 
 ```bash
@@ -2531,7 +2638,7 @@ curl -i -X POST 'http://localhost:8080/ws/admin/orders/42/cancel' \
   -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
 ```
 
-As quatro rotas seguintes são internas ao fluxo de pedidos, pagamentos e analytics; nunca devem ser chamadas pelo frontend. Os exemplos usam JWT apenas para atravessar o Gateway local. Chamadas entre serviços usam a credencial interna diretamente na rede dos serviços, fora deste Gateway.
+As quatro rotas seguintes são internas ao fluxo de pedidos, pagamentos e analytics; nunca devem ser chamadas pelo frontend. Os exemplos usam JWT apenas para atravessar o Gateway local; com um JWT de cliente, o Order API responde `401 Unauthorized`. Chamadas entre serviços usam a credencial interna diretamente na rede dos serviços, fora deste Gateway.
 
 **`GET /ws/orders/internal/analytics`** — Fornece pedidos atualizados ao Analytics; `updatedAfter` é obrigatório.
 
@@ -2710,19 +2817,19 @@ curl -i -X GET 'http://localhost:8080/ws/payments/orders/42' \
   -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
 ```
 
-**`GET /payments/return/success?session_id=cs_test_a1B2&order_id=42`** — Retorno público de sucesso do Stripe; redireciona ao app sem JWT.
+**`GET /payments/return/success?session_id=sim_15&order_id=42`** — Retorno público de sucesso; redireciona ao app sem JWT.
 
 ```bash
-curl -i -X GET 'http://localhost:8080/payments/return/success?session_id=cs_test_a1B2&order_id=42'
+curl -i -X GET 'http://localhost:8080/payments/return/success?session_id=sim_15&order_id=42'
 ```
 
-**`GET /payments/return/cancel?order_id=42`** — Retorno público de cancelamento do Stripe; redireciona ao app sem JWT.
+**`GET /payments/return/cancel?order_id=42`** — Retorno público de cancelamento (modo Stripe); redireciona ao app sem JWT.
 
 ```bash
 curl -i -X GET 'http://localhost:8080/payments/return/cancel?order_id=42'
 ```
 
-**`POST /payments/webhook`** — Webhook público autenticado pela assinatura Stripe; envie o payload original sem alterá-lo.
+**`POST /payments/webhook`** — Somente no modo Stripe: webhook público autenticado pela assinatura; envie o payload original sem alterá-lo. No modo simulado, responde `400 Bad Request`.
 
 ```bash
 curl -i -X POST 'http://localhost:8080/payments/webhook' \
@@ -2769,7 +2876,7 @@ curl -i -X GET 'http://localhost:8080/ws/currencies?source=USD&target=BRL' \
 
 ## Resultado da conferência com o Gateway
 
-A configuração atual do Gateway roteia 79 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 19 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics e 5 de pagamentos. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
+A configuração atual do Gateway roteia 81 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 21 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics e 5 de pagamentos. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
 
 Diferenças e limites confirmados:
 

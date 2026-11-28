@@ -2,6 +2,7 @@ package br.edu.atitus.productapi.controllers;
 
 import br.edu.atitus.productapi.dtos.ProductResponse;
 import br.edu.atitus.productapi.dtos.ProductSearchCriteria;
+import br.edu.atitus.productapi.enums.ProductStatusFilter;
 import br.edu.atitus.productapi.services.ProductService;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -42,9 +43,11 @@ public class ProductController {
             @RequestParam(required = false) Long subcategoryId,
             @RequestParam(required = false) BigDecimal minPrice,
             @RequestParam(required = false) BigDecimal maxPrice,
+            @RequestParam(defaultValue = "false") boolean inStock,
             @PageableDefault(size = 10, sort = "description", page = 0) Pageable pageable
     ) throws Exception {
-        var criteria = new ProductSearchCriteria(name, categoryId, subcategoryId, minPrice, maxPrice);
+        var criteria = new ProductSearchCriteria(
+                name, categoryId, subcategoryId, minPrice, maxPrice, ProductStatusFilter.ACTIVE, inStock, null);
         String responseCurrency = targetCurrency == null || targetCurrency.isBlank() ? "BRL" : targetCurrency;
         var response = service.findAll(criteria, pageable, responseCurrency);
         return ResponseEntity.ok(response);

@@ -2,7 +2,7 @@
 
 ## Como rodar e testar (professor)
 
-Não é preciso editar arquivos, criar `docker/.env`, ter chaves do Stripe ou configurar IP. O pagamento é **simulado**: nada é cobrado.
+Não é preciso configurar nada. O pagamento é **simulado**: nada é cobrado ([por quê](#decisão-de-projeto-pagamento-simulado-por-padrão)).
 
 **Antes de começar:** Git, Docker Desktop **aberto** (Docker Compose 2.24 ou superior), Node.js 22.13 ou superior (ou 24.3 ou superior), internet, cerca de 4 GB de memória livres e as portas `8080`, `8081` e `8500` livres. Use o **PowerShell** e mantenha a mesma janela do passo 1 ao 4.
 
@@ -45,19 +45,44 @@ npm.cmd run web
 | Cliente | `ana.bertoldi@demo.example.com` | `Demo@2026` |
 | Administrador (opcional) | `admin@admin.dev` | `teste` |
 
-**Entrar** → escolha um produto → **Adicionar ao carrinho** → **Seguir para o carrinho** → **Continuar** → digite o CEP `99010-000`, preencha rua, número e bairro → **Finalizar compra**. Resultado esperado: **Pedido registrado**, `CONFIRMED`, `Pagamento: APPROVED` e o aviso **Pagamento simulado**; em **Ver meus pedidos**, o pedido aparece como **Confirmado**. A tela de checkout cita o Stripe, mas no modo padrão ele não é usado. O estoque de demonstração já vem carregado; peças únicas (cuias) só podem ser compradas uma vez.
+**Entrar** → escolha um produto → **Adicionar ao carrinho** → **Seguir para o carrinho** → **Continuar** → digite o CEP `99010-000`, preencha rua, número e bairro → **Finalizar compra**. Resultado esperado: **Pedido registrado**, `CONFIRMED`, `Pagamento: APPROVED` e o aviso **Pagamento simulado**; em **Ver meus pedidos**, o pedido aparece como **Confirmado**. A tela de checkout cita o Stripe, mas no modo padrão ele não é usado.
+
+**Estoque no catálogo:** o estoque de demonstração já vem carregado, e todos os 28 produtos ativos começam disponíveis. `GET /products` e `GET /products/{id}` informam `availableQuantity` e `inStock` em cada produto. As seis peças únicas (categoria de cuias) têm uma unidade cada: depois de vendidas, continuam no catálogo com `inStock: false` (esgotadas) e deixam de aparecer em `GET /products?inStock=true`. Detalhes em [Disponibilidade de estoque no catálogo](#disponibilidade-de-estoque-no-catálogo).
 
 **Para encerrar:** `Ctrl+C` no terminal do app e, na pasta `ecommerce-microservices`, `docker compose -f docker/docker-compose.yml down` (acrescente `-v` para apagar os dados e voltar ao estado inicial). Depois de reiniciar o computador ou o Docker Desktop, rode esse `down` (sem `-v`) e repita os passos 2 e 3.
+
+## Decisão de projeto: pagamento simulado por padrão
+
+**Problema.** Com o Stripe como único provedor, avaliar uma compra exigia chaves de teste (privadas, fora do repositório), um segredo de webhook obtido pela Stripe CLI ou por um endpoint cadastrado no painel e URLs de retorno com um endereço que o dispositivo alcançasse. Essas credenciais e o webhook inviabilizavam a avaliação em outra máquina.
+
+**Solução.** O `payment-api` ganhou um gateway simulado (`SimulatedPaymentGateway`) atrás da interface `PaymentGateway`, a mesma usada pelo Stripe. Ele é o padrão, não faz chamadas externas e aprova o pagamento na própria chamada de checkout.
+
+- **Mesmas regras de pedido:** o pedido precisa existir, ser do cliente, estar `PENDING_PAYMENT` e ter pelo menos 120 segundos de reserva; há no máximo um pagamento aberto por pedido.
+- **Mesmos estados e transições:** a aprovação passa pelo mesmo processamento do webhook (confirmação no `order-api`, mudança de estado e deduplicação). O `order-api` não mudou e não sabe qual provedor está em uso.
+- **Limite:** o modo simulado não reproduz cartão recusado nem sessão expirada. Para esses cenários, use o [modo Stripe](#modo-stripe-opcional).
+
+> **Atenção:** o modo simulado existe **somente para demonstração acadêmica**. Ele não cobra nada e aprova o pagamento de qualquer pedido válido. Nunca o use em um ambiente real.
+
+**Variável `PAYMENT_PROVIDER`.** Define a propriedade `payment.provider`. No Docker, o `consul-config` lê a variável do arquivo opcional `docker/.env` e a cadastra em `config/payment-api/payment.provider`.
+
+| `PAYMENT_PROVIDER` | Comportamento | Credenciais |
+|---|---|---|
+| `simulated` (padrão; também quando ausente ou vazia no `docker/.env`) | Aprova o pagamento na chamada de checkout e confirma o pedido | Nenhuma |
+| `stripe` | [Stripe Checkout em modo de teste](#modo-stripe-opcional), com aprovação pelo webhook | Chaves de teste do Stripe |
+
+**Alteração no Gateway.** Na rota `/ws/payments/**`, e somente nela, o `gateway-api` usa `preserveHostHeader`. Assim o `payment-api` monta o `checkoutUrl` simulado com **o mesmo endereço que o cliente usou para chamar o Gateway** (`localhost`, `10.0.2.2` ou o IP da máquina), sem configurar o IP de cada pessoa. Os cabeçalhos `X-Forwarded-*` e `Forwarded` não são encaminhados. Uma `PAYMENT_SUCCESS_URL` preenchida tem prioridade sobre o `Host`: no modo simulado, deixe-a vazia e apague valores antigos do `docker/.env`.
+
+**Campo `provider`.** As respostas do checkout e da consulta de pagamento trazem `provider` (`"simulated"` ou `"stripe"`), que identifica o provedor que criou aquele pagamento, e não o configurado no momento. Vem `null` quando nenhuma sessão chegou a ser criada. É um campo adicional: clientes que não o usam podem ignorá-lo. Contratos em [API.md](./API.md#pagamentos).
 
 ## Sobre o projeto
 
 Projeto acadêmico de um **e-commerce de artigos gaúchos**, desenvolvido com arquitetura de microsserviços utilizando Java e Spring Boot.
 
-A aplicação é composta por nove microsserviços independentes: autenticação, catálogo de produtos, controle de estoque, conversão de moedas, carrinho, pedidos, pagamentos e API Gateway. Os serviços utilizam PostgreSQL para persistência, Flyway para versionamento do banco de dados e integração HTTP para comunicação entre aplicações.
+A aplicação é composta por nove microsserviços independentes: autenticação, catálogo de produtos, controle de estoque, conversão de moedas, carrinho, pedidos, analytics, pagamentos e API Gateway. Os serviços utilizam PostgreSQL para persistência, Flyway para versionamento do banco de dados e integração HTTP para comunicação entre aplicações.
 
 O objetivo é construir uma base de e-commerce distribuída, explorando conceitos de desenvolvimento backend, APIs REST, autenticação, persistência de dados e comunicação entre microsserviços.
 
-Consulte [API.md](./API.md) para a documentação detalhada dos fluxos de autenticação, catálogo, estoque, carrinho e pedidos.
+Consulte [API.md](./API.md) para a documentação detalhada dos fluxos de autenticação, catálogo, estoque, carrinho, pedidos, analytics e pagamentos.
 
 ## Arquitetura
 
@@ -73,13 +98,13 @@ O projeto é organizado em nove microsserviços:
 | `cart-api` | Carrinho persistente por cliente, quantidades desejadas e estimativa de subtotal. |
 | `order-api` | Checkout, valores definitivos, frete, pedidos e coordenação da reserva atômica de estoque. |
 | `analytics-api` | Coleta periódica de pedidos e estoque, agregações e indicadores para o painel administrativo. |
-| `payment-api` | Pagamento dos pedidos em modo simulado (padrão acadêmico) ou com Stripe Checkout (modo teste), estados do pagamento e webhooks do Stripe. |
+| `payment-api` | Pagamento dos pedidos e estados do pagamento: simulado (padrão) ou Stripe Checkout em modo de teste. |
 
 ### Fluxo de comunicação
 
 Todas as requisições externas às APIs devem passar pelo Gateway na porta `8080` (por exemplo, `http://localhost:8080`). As portas próprias dos microsserviços são internas à rede Docker para descoberta e comunicação entre serviços; não as utilize como portas de entrada para clientes.
 
-O catálogo também se comunica com o serviço de moedas quando precisa apresentar um produto em uma moeda diferente da original.
+O catálogo também se comunica com o serviço de moedas quando precisa apresentar um produto em uma moeda diferente da original, e com o `inventory-api` para informar a disponibilidade de estoque nas consultas de produtos.
 
 ```text
 CLIENTE -> GATEWAY API -> CART API -> PRODUCT API -> CURRENCY API -> BANCO CENTRAL (PTAX)
@@ -94,18 +119,20 @@ ADMIN -> GATEWAY API -> ANALYTICS API -(coleta periódica)-> ORDER API
                              +--------(coleta periódica)-> INVENTORY API
 
 CLIENTE -> GATEWAY API -> PAYMENT API -> ORDER API (payment-info, confirm, cancel)
-                              |
+                              :
+                              : somente no modo stripe
                               v
                     STRIPE (sessão de Checkout, estorno)
-                              |
-                              +--(webhook)--> GATEWAY API -> PAYMENT API
+                              :
+                              +..(webhook)..> GATEWAY API -> PAYMENT API
 ```
 
-O `payment-api` consulta o pedido no `order-api` antes de criar a sessão de pagamento no Stripe e, ao receber o webhook do Stripe, confirma ou cancela o pedido pelas rotas internas. No [modo simulado](#modo-de-pagamento-simulado-ou-stripe) (padrão), o Stripe não participa: o pedido é confirmado na própria chamada de checkout. O `order-api` não conhece o provedor, e nenhum outro serviço depende do `payment-api`.
+O `payment-api` consulta o pedido no `order-api` antes de abrir um pagamento e comunica o resultado pelas rotas internas. No modo simulado (padrão), o pedido é confirmado na própria chamada de checkout; no [modo Stripe](#modo-stripe-opcional), a confirmação ou o cancelamento vem do webhook. O `order-api` não conhece o provedor, e nenhum outro serviço depende do `payment-api`.
 
 O `analytics-api` não participa do fluxo síncrono de compra. Em intervalos configuráveis (padrão de 5 minutos), ele consulta os endpoints internos de analytics do `order-api` e do `inventory-api`, grava os dados em seu próprio banco e responde às consultas do painel administrativo a partir dessa cópia. Se o `analytics-api` estiver fora do ar, checkout e pedidos continuam funcionando; se uma origem estiver indisponível, a coleta é repetida no ciclo seguinte.
 
 Cada microsserviço possui sua própria responsabilidade e configuração de persistência.
+
 O `cart-api` consulta o catálogo e a disponibilidade para mostrar uma estimativa, mas não reserva estoque nem calcula frete. O frontend envia os itens e o endereço diretamente ao `order-api`; depois da criação bem-sucedida do pedido, o frontend limpa o carrinho.
 
 ## Tecnologias utilizadas
@@ -162,6 +189,7 @@ Responsável pela consulta e pelo ciclo de vida dos produtos do catálogo.
 - Edição, desativação e reativação de produtos restritas a administradores.
 - Classificação dos produtos como unitários ou multi-unitários; o controle das quantidades é responsabilidade do `inventory-api`.
 - Produtos inativos não são exibidos nas consultas públicas.
+- Cada produto informa a disponibilidade de estoque (`availableQuantity` e `inStock`), com filtro opcional `inStock=true`. Veja [Disponibilidade de estoque no catálogo](#disponibilidade-de-estoque-no-catálogo).
 - Administradores listam e consultam produtos inativos por `GET /ws/products?status=INACTIVE|ALL` e `GET /ws/products/{id}`; sem `status`, a listagem administrativa é idêntica à pública. `INACTIVE` traz produtos com `active = false`; um produto ativo em categoria/subcategoria inativa aparece somente em `ALL`. Detalhes em [API.md](./API.md#listar-produtos-administrador-incluindo-inativos).
 - Administradores podem listar categorias e subcategorias ativas e inativas com paginação por `GET /ws/categories`, `GET /ws/subcategories` e `GET /ws/categories/{id}/subcategories`. Detalhes em [API.md](./API.md#listar-todas-as-categorias-administrador).
 - Validação de campos obrigatórios e preços positivos.
@@ -172,7 +200,7 @@ Responsável pela consulta e pelo ciclo de vida dos produtos do catálogo.
 
 | Método | Endpoint | Descrição |
 |---|---|---|
-| GET | `/products` | Pesquisa, filtra e ordena produtos com paginação |
+| GET | `/products` | Pesquisa, filtra e ordena produtos com paginação; `inStock=true` traz somente os disponíveis |
 | GET | `/products/{id}` | Consulta produto por ID |
 | POST | `/ws/products` | Cadastra produto (administrador) |
 | PUT | `/ws/products/{id}` | Edita dados permitidos (administrador) |
@@ -191,11 +219,9 @@ O cadastro recebe `name`, `brand`, `model`, `description`, `currency`, `price`, 
 
 Na migração para os novos campos, produtos existentes recebem `name` a partir de `model`; produtos sem nome válido ou sem classificação explícita de tipo impedem a migração até que os dados sejam mapeados.
 
-A listagem utiliza, por padrão, página 0, tamanho 10 e ordenação por descrição.
-
 O endpoint aceita os filtros combináveis `name` (trecho do nome, sem diferenciar maiúsculas/minúsculas), `categoryId`, `subcategoryId`, `minPrice` e `maxPrice`. IDs de categoria e subcategoria são `Long`. Os limites de preço são não negativos, usam `BigDecimal` e são sempre interpretados em BRL; para produtos cadastrados em outra moeda, os valores são convertidos para BRL antes da filtragem ou ordenação. Se uma conversão necessária falhar, a API retorna erro em vez de resultados incompletos. Os preços são persistidos com duas casas decimais.
 
-A ordenação pode ser feita por `price` ou `name`, em ordem `asc` ou `desc`; nome é comparado sem distinção entre maiúsculas/minúsculas. A paginação aceita `page` e `size`, com padrão página 0 e tamanho 10. `targetCurrency` define a moeda dos preços apresentados na resposta e, quando omitido, usa BRL.
+A ordenação pode ser feita por `price` ou `name`, em ordem `asc` ou `desc`; nome é comparado sem distinção entre maiúsculas/minúsculas. A paginação aceita `page` e `size`; o padrão é página 0, tamanho 10 e ordenação por descrição. `targetCurrency` define a moeda dos preços apresentados na resposta e, quando omitido, usa BRL.
 
 As respostas de produto trazem `images` (`id`, `url`, `isPrimary`, `position`) e o campo `image`, que é a URL da imagem principal ou, sem imagens enviadas, o valor legado da coluna `image`. Carrinho e pedido continuam usando `image` nos snapshots, sem alterações nesses serviços. O armazenamento fica atrás da interface `ImageStorage`; trocar de provedor compatível com S3 (Cloudflare R2, MinIO) exige apenas configuração. Detalhes em [API.md](./API.md#imagens-do-produto).
 
@@ -211,11 +237,43 @@ Para consultar um produto específico com o preço convertido:
 GET /products/1?targetCurrency=USD
 ```
 
+#### Disponibilidade de estoque no catálogo
+
+`GET /products` e `GET /products/{id}` acrescentam dois campos a cada produto, sem alterar os já existentes:
+
+| Campo | Significado |
+|---|---|
+| `availableQuantity` | Quantidade física menos quantidade reservada, o mesmo cálculo do `inventory-api`. Produto sem registro de estoque: `0`. |
+| `inStock` | `true` quando `availableQuantity` é pelo menos `1`; `false` caso contrário. |
+
+| `inStock` | Como o front deve tratar |
+|---|---|
+| `true` | Disponível. |
+| `false` | Esgotado. |
+| `null` | Estoque não consultado: não afirmar que há nem que não há estoque. |
+
+Sem filtro, o catálogo continua listando todos os produtos ativos, inclusive os esgotados. Com `inStock=true`, retorna somente produtos ativos com pelo menos uma unidade disponível, com `totalElements` e `totalPages` já filtrados. `inStock=false` ou o parâmetro ausente não filtram.
+
+```http
+GET /products?inStock=true&sort=name,asc&page=0&size=10
+```
+
+**Comunicação com o `inventory-api`:**
+
+- Cada requisição ao catálogo faz uma única consulta em lote, nunca uma por produto, autenticada com a credencial serviço-a-serviço (`X-Service-Token`). Sem o filtro, o `product-api` envia os IDs da página para `POST /ws/inventory/availability/lookup`. Com o filtro, busca em `GET /ws/inventory/availability/in-stock` os produtos com saldo e restringe a esses IDs a própria consulta ao banco, porque o estoque fica em outro banco de dados.
+- A disponibilidade não é armazenada em cache, pois muda a cada reserva.
+- A consulta usa Retry (3 tentativas, 200 ms de espera) e Circuit Breaker (janela de 5 chamadas, abre com 50% de falhas e fica aberto por 30 s), com timeouts de 1 s para conexão e leitura. As propriedades `resilience4j.*.instances.inventory-api` são cadastradas no Consul por `docker/consul/config/load-config.sh`.
+- **Estoque indisponível:** o catálogo continua respondendo normalmente, com `availableQuantity: null` e `inStock: null`. Nesse caso o filtro `inStock=true` **não é aplicado**: todos os produtos ativos são retornados, e o front identifica a situação pelo `null`.
+- O filtro envia ao banco a lista de IDs com saldo. É adequado ao tamanho atual do catálogo; com dezenas de milhares de produtos, o saldo precisaria ser replicado no `product-api`.
+
+Detalhes em [API.md](./API.md#disponibilidade-de-estoque-availablequantity-e-instock).
+
 ### 3. Estoque e reservas — `inventory-api`
 
 Responsável pela quantidade física, disponibilidade comercial do estoque, histórico de movimentações e ciclo de vida das reservas iniciadas pelo checkout.
 
 - Calcula disponibilidade como quantidade física menos quantidade reservada.
+- Fornece ao catálogo consultas internas em lote de disponibilidade, protegidas por credencial de serviço.
 - Impede reservas acima do saldo disponível com operações transacionais e bloqueios no banco.
 - Diferencia produtos `SINGLE_UNIT` e `MULTI_UNIT`; o tipo é consultado no `product-api`.
 - Registra entradas, saídas manuais, ajustes e baixas de reservas em um histórico imutável de movimentações.
@@ -320,28 +378,24 @@ O serviço e seu banco dedicado utilizam, respectivamente, as portas 8700 e 5432
 
 ### 9. Pagamentos — `payment-api`
 
-Responsável pelo pagamento dos pedidos. Inicia o pagamento, acompanha os estados e comunica o resultado ao `order-api`, mantendo a integração com o provedor isolada do domínio de pedidos. Tem dois provedores, escolhidos por [`payment.provider`](#modo-de-pagamento-simulado-ou-stripe):
-
-- **`simulated` (padrão acadêmico):** aprova o pagamento na hora, sem chamadas externas e **sem nenhuma chave**. Não cobra nada e serve **somente para demonstração acadêmica**.
-- **`stripe`:** **Stripe Checkout em modo de teste**, descrito nos itens abaixo.
+Responsável pelo pagamento dos pedidos: inicia o pagamento, acompanha os estados e comunica o resultado ao `order-api`. O provedor é **simulado por padrão** ou o [Stripe Checkout em modo de teste](#modo-stripe-opcional); veja a [decisão de projeto](#decisão-de-projeto-pagamento-simulado-por-padrão).
 
 - O valor e a moeda vêm sempre do `order-api`, por uma consulta interna autenticada; o frontend não envia preço.
-- O cliente é redirecionado para a página hospedada do Stripe; a loja nunca recebe dados de cartão.
-- O resultado chega pelo webhook assinado do Stripe. O retorno do navegador para a página de sucesso não aprova o pagamento: o frontend apenas consulta o status.
-- Pagamento aprovado confirma o pedido; pagamento recusado ou sessão expirada cancela o pedido e libera a reserva de estoque.
-- Pagamento aprovado depois que a reserva do pedido expirou, ou depois que o pagamento já foi encerrado (`FAILED`, `EXPIRED` ou `CANCELLED`), é estornado automaticamente (`REFUNDED`). Limitação conhecida: não há job de reconciliação; se o estorno ou a confirmação falharem de forma permanente, o webhook responde `500`, o Stripe reenvia o evento por cerca de 3 dias, o pagamento fica `PENDING` e o caso exige intervenção manual.
-- Idempotência: no máximo um pagamento aberto por pedido, chaves de idempotência nas chamadas ao Stripe e deduplicação dos eventos do webhook.
-- O SDK do Stripe é usado apenas atrás da interface `PaymentGateway`, o que permite trocar o provedor sem alterar o `order-api`.
+- A loja nunca recebe dados de cartão.
+- Pagamento aprovado confirma o pedido. O retorno do navegador para a página de sucesso não aprova nada: o frontend consulta o status.
+- Há no máximo um pagamento aberto por pedido, e repetir o checkout é seguro.
+- O provedor fica isolado atrás da interface `PaymentGateway`.
 
 **Endpoints:**
 
 | Método | Endpoint | Descrição |
 |---|---|---|
-| POST | `/ws/payments/orders/{orderId}/checkout-session` | Inicia (ou reaproveita) o pagamento do pedido e devolve a URL do Checkout |
+| POST | `/ws/payments/orders/{orderId}/checkout-session` | Inicia (ou reaproveita) o pagamento do pedido e devolve `status`, `checkoutUrl` e `provider` |
 | GET | `/ws/payments/orders/{orderId}` | Status do pagamento mais recente do pedido |
-| POST | `/payments/webhook` | Notificações do Stripe (pública, validada pela assinatura; não usada no modo simulado) |
+| GET | `/payments/return/success` e `/payments/return/cancel` | Retorno do navegador (público); só redireciona para o app |
+| POST | `/payments/webhook` | Notificações do Stripe (pública, validada pela assinatura; no modo simulado responde `400`) |
 
-Estados do pagamento: `CREATED`, `PENDING`, `APPROVED`, `FAILED`, `EXPIRED`, `CANCELLED` e `REFUNDED`. O serviço e seu banco dedicado (`payment_db`) utilizam, respectivamente, as portas 8800 e 5432 na rede Docker. O serviço sobe por padrão com o Compose, em modo simulado e sem credenciais; no modo `stripe`, só sobe com uma chave de teste do Stripe (`sk_test_` ou `rk_test_`). Os endpoints, as transições e o tratamento de falhas estão detalhados em [API.md](./API.md#pagamentos).
+Estados do pagamento: `CREATED`, `PENDING`, `APPROVED`, `FAILED`, `EXPIRED`, `CANCELLED` e `REFUNDED`. O serviço e seu banco dedicado (`payment_db`) utilizam, respectivamente, as portas 8800 e 5432 na rede Docker. Os endpoints, as transições e o tratamento de falhas estão detalhados em [API.md](./API.md#pagamentos).
 
 ## Segurança
 
@@ -361,7 +415,7 @@ O `inventory-api` e o `cart-api` validam credenciais privadas do Gateway. As con
 
 As rotas `/ws/admin/analytics/**` exigem JWT de administrador: sem token o Gateway responde `401`, e usuários sem perfil de administrador recebem `403`. O `analytics-api` aceita somente requisições encaminhadas pelo Gateway com sua credencial privada; chamadas diretas ao serviço são rejeitadas. Para coletar dados, ele chama o `order-api` e o `inventory-api` com a credencial serviço-a-serviço.
 
-As rotas `/ws/payments/**` exigem JWT de cliente e chegam ao `payment-api` com sua credencial privada do Gateway; chamadas diretas são rejeitadas. Nessas rotas o Gateway preserva o cabeçalho `Host` do cliente (usado no `checkoutUrl` simulado) e não encaminha `X-Forwarded-*` nem `Forwarded`. As rotas públicas do serviço são `POST /payments/webhook`, autenticada pela assinatura `Stripe-Signature` do Stripe (no modo simulado, rejeita tudo com `400`), e as de retorno `/payments/return/success` e `/payments/return/cancel`, que apenas redirecionam para o app. O `payment-api` chama as rotas internas do `order-api` (`payment-info`, `confirm` e `cancel`) com a credencial serviço-a-serviço; pelo Gateway, um cliente recebe `401` nessas rotas. A chave secreta do Stripe fica no KV do Consul (nunca no repositório), precisa ser de teste e nunca é registrada em log, assim como o corpo dos webhooks.
+As rotas `/ws/payments/**` exigem JWT de cliente e chegam ao `payment-api` com sua credencial privada do Gateway; chamadas diretas são rejeitadas. As rotas públicas do serviço são as de retorno (`/payments/return/success` e `/payments/return/cancel`), que apenas redirecionam para o app, e `POST /payments/webhook`, autenticada pela assinatura `Stripe-Signature` (no modo simulado, rejeita tudo com `400`). O `payment-api` chama as rotas internas do `order-api` (`payment-info`, `confirm` e `cancel`) com a credencial serviço-a-serviço; pelo Gateway, um cliente recebe `401` nessas rotas. No modo Stripe, a chave secreta fica no KV do Consul (nunca no repositório), precisa ser de teste e nunca é registrada em log, assim como o corpo dos webhooks.
 
 ## Banco de dados e persistência
 
@@ -388,7 +442,7 @@ Os bancos utilizados incluem:
 
 O `analytics_db` guarda a cópia dos pedidos e itens coletados, as agregações diárias de vendas, os snapshots e movimentações de estoque, o progresso de cada coleta e o histórico de execuções.
 
-O `payment_db` guarda os pagamentos (pedido, cliente, valor, moeda, status, sessão de Checkout e transação do Stripe, datas de criação, atualização e confirmação) e os identificadores dos eventos do Stripe já processados. Um índice único parcial garante no máximo um pagamento aberto (`CREATED` ou `PENDING`) por pedido.
+O `payment_db` guarda os pagamentos (pedido, cliente, valor, moeda, status, identificadores da sessão e da transação no provedor, datas de criação, atualização e confirmação) e os identificadores dos eventos já processados. No modo simulado, os identificadores começam com `sim_`. Um índice único parcial garante no máximo um pagamento aberto (`CREATED` ou `PENDING`) por pedido.
 
 As configurações de conexão devem corresponder às propriedades de cada serviço.
 
@@ -402,7 +456,7 @@ As configurações incluem propriedades de execução, conexão com PostgreSQL e
 
 Para o `analytics-api`, o script cadastra a porta, a conexão com o `analytics_db`, as URLs do `order-api` e do `inventory-api`, as credenciais internas e o intervalo da coleta periódica (`analytics.collection.interval-ms`).
 
-Para o `payment-api`, o script cadastra a porta, a conexão com o `payment_db`, a URL do `order-api`, as credenciais internas e a reserva mínima para abrir um checkout (`payment.min-reservation-seconds`, padrão `120`). O script também cadastra o provedor (`payment.provider`, a partir de `PAYMENT_PROVIDER`, padrão `simulated`) e as credenciais do Stripe (`payment.stripe.*`), lidos de `docker/.env`.
+Para o `payment-api`, o script cadastra a porta, a conexão com o `payment_db`, a URL do `order-api`, as credenciais internas e a reserva mínima para abrir um checkout (`payment.min-reservation-seconds`, padrão `120`). O script também cadastra o provedor (`payment.provider`, a partir de `PAYMENT_PROVIDER`, padrão `simulated`) e, quando preenchidas em `docker/.env`, as variáveis do [modo Stripe](#modo-stripe-opcional).
 
 Para o `product-api`, além da porta, do banco e da resiliência, o script cadastra as credenciais do armazenamento de imagens (`app.storage.*`), lidas de `docker/.env`.
 
@@ -413,7 +467,7 @@ Para todos os serviços, o script também cadastra em `config/application/`:
 - `spring.web.error.include-message=always`: o corpo das respostas de erro inclui a mensagem da regra de negócio (por exemplo, o motivo de um `409`). Stack trace e nome da exceção continuam ocultos.
 - `spring.cloud.consul.discovery.prefer-ip-address=true`: cada serviço se registra no Consul pelo IP do container. Com o hostname, o Gateway mantinha em cache o IP antigo e respondia `500` depois que um serviço reiniciava com outro IP.
 
-O Consul em modo de desenvolvimento não oferece persistência dos dados de configuração após o encerramento da instância.
+O Consul em modo de desenvolvimento (`-dev`) não persiste suas chaves após a remoção ou recriação do container; o script repopula o KV ao iniciar o Compose, usando as credenciais persistidas. Em produção, use Consul com ACL/TLS e um gerenciador de segredos apropriado.
 
 ## Requisitos
 
@@ -439,9 +493,7 @@ A partir da raiz do repositório:
 docker compose --parallel 1 -f docker/docker-compose.yml up --build -d
 ```
 
-Nenhuma configuração é necessária: sem o `docker/.env`, todos os serviços sobem, inclusive o `payment-api` (em [modo simulado](#modo-de-pagamento-simulado-ou-stripe)); apenas o upload de imagens falha.
-
-O `docker/.env` é opcional e serve para o upload de imagens (S3) e para o modo `stripe`. Ele contém credenciais e não é versionado: peça-o a quem montou o ambiente, receba-o somente por um canal privado e coloque-o na pasta `docker/`.
+Nenhuma configuração é necessária: todos os serviços sobem sem o `docker/.env`, com o pagamento em modo simulado. Esse arquivo é opcional e serve apenas para o [upload de imagens](#armazenamento-de-imagens-supabase-storage) e para o [modo Stripe](#modo-stripe-opcional). Ele contém credenciais e não é versionado: peça-o a quem montou o ambiente, receba-o somente por um canal privado e coloque-o na pasta `docker/`.
 
 A observabilidade (Prometheus, Loki, Alloy, Grafana e Zipkin) é opcional e pode ser adicionada quando necessária:
 
@@ -451,7 +503,7 @@ docker compose --parallel 1 -f docker/docker-compose.yml --profile observability
 
 O BuildKit compartilha o cache de dependências Maven entre as APIs; a primeira compilação ainda precisa baixar as dependências. Use `docker compose -f docker/docker-compose.yml down` para parar os serviços sem apagar dados. Evite `down -v` se quiser conservar volumes.
 
-O script gera cinco segredos se ainda não existirem, grava-os no volume `auth_internal_secret` e publica os valores no KV do Consul. A credencial serviço-a-serviço é compartilhada pelos serviços que realizam chamadas internas; as credenciais de encaminhamento do Gateway são distintas para Inventory, Order e Cart. Os valores são preservados enquanto o volume existir. Não execute `docker compose down -v` se quiser conservar as credenciais e os dados dos bancos.
+O script `load-config.sh` gera sete segredos se ainda não existirem, grava-os no volume `auth_internal_secret` e publica os valores no KV do Consul: o segredo interno do `auth-api`, a credencial serviço-a-serviço, compartilhada pelos serviços que realizam chamadas internas, e cinco credenciais de encaminhamento do Gateway, distintas para Inventory, Order, Cart, Analytics e Payment. Os valores são preservados enquanto o volume existir. Não execute `docker compose down -v` se quiser conservar as credenciais e os dados dos bancos.
 
 ### Armazenamento de imagens (Supabase Storage)
 
@@ -467,109 +519,64 @@ O `product-api` lê as credenciais do armazenamento do Consul (`config/product-a
 
 Sem essas variáveis o serviço sobe normalmente; apenas o upload de imagens falha. Nunca versione chaves reais.
 
-O `analytics-api` acrescenta mais uma credencial de encaminhamento do Gateway, gerada e persistida da mesma forma que as demais.
+## Modo Stripe (opcional)
 
-O `payment-api` também acrescenta uma credencial de encaminhamento do Gateway (`GATEWAY_PAYMENT_DOWNSTREAM_TOKEN`), gerada e persistida da mesma forma, e reutiliza a credencial serviço-a-serviço para chamar o `order-api`.
+Alternativa ao pagamento simulado. Só é necessária para testar o Stripe Checkout; o restante deste README não depende dela.
 
-### Modo de pagamento: simulado ou Stripe
+Neste modo:
 
-O provedor é definido pela propriedade `payment.provider`. No Docker, o `consul-config` a cadastra no Consul (`config/payment-api/payment.provider`) a partir da variável opcional `PAYMENT_PROVIDER` de `docker/.env`.
+- O cliente paga na página hospedada do Stripe, somente com cartão, em modo de teste.
+- A aprovação vem do webhook assinado do Stripe. Pagamento recusado ou sessão expirada cancela o pedido e libera a reserva de estoque.
+- Pagamento aprovado depois que a reserva expirou, ou depois que o pagamento foi encerrado (`FAILED`, `EXPIRED` ou `CANCELLED`), é estornado automaticamente (`REFUNDED`).
+- **Limitação conhecida:** não há job de reconciliação. Se o estorno ou a confirmação falharem de forma permanente, o webhook responde `500`, o Stripe reenvia o evento por cerca de 3 dias, o pagamento fica `PENDING` e o caso exige intervenção manual.
 
-| `PAYMENT_PROVIDER` | Comportamento | Credenciais |
-|---|---|---|
-| `simulated` (**padrão acadêmico**; também quando ausente ou vazio) | Aprova o pagamento na própria chamada de checkout e confirma o pedido | **Nenhuma** |
-| `stripe` | Stripe Checkout em modo de teste, com aprovação pelo webhook | Chaves de teste do Stripe ([abaixo](#pagamentos-com-stripe-modo-teste)) |
+### Configuração
 
-> **Atenção:** o modo simulado existe **somente para demonstração acadêmica**. Ele não cobra nada e aprova qualquer pagamento de um pedido válido. Nunca o use em um ambiente real.
-
-No modo simulado:
-
-- `docker/.env` pode estar ausente ou sem variáveis do Stripe. O código do Stripe permanece no serviço, mas não é carregado nem validado.
-- `POST /ws/payments/orders/{orderId}/checkout-session` aplica as mesmas regras do pedido (do cliente, `PENDING_PAYMENT`, reserva válida), confirma o pedido no `order-api` e responde com `status: APPROVED` e `provider: simulated`. Os identificadores começam com `sim_`.
-- O `checkoutUrl` aponta para a rota de retorno do Gateway (`/payments/return/success?session_id=sim_<id>&order_id=<id>`), que redireciona para `oma://payment/success`. Com `PAYMENT_SUCCESS_URL` e `PAYMENT_CANCEL_URL` vazias (recomendado), a URL usa **o mesmo endereço com que o cliente chamou o Gateway**: quem chama `http://192.168.0.18:8080` (celular) recebe uma URL nesse IP; quem chama `http://localhost:8080` recebe `localhost`. Não é preciso configurar o IP de cada pessoa. Detalhes e prioridade em [API.md](./API.md#modo-simulado).
-- Preencha `PAYMENT_SUCCESS_URL` apenas se o retorno precisar de outro endereço (por exemplo, atrás de um túnel HTTPS, pois o Gateway recebe `http`). Preenchida, ela sempre tem prioridade; apague valores antigos de `docker/.env`. `PAYMENT_CANCEL_URL` não é usada neste modo.
-- O endereço da requisição depende do `gateway-api` atualizado: ao atualizar o código, reconstrua também o Gateway (`docker compose up -d --build payment-api gateway-api consul-config`).
-- O webhook não é usado: `POST /payments/webhook` responde `400`.
-
-Para alternar o modo, ajuste `PAYMENT_PROVIDER` em `docker/.env` e, na pasta `docker/`, recarregue o Consul e recrie o serviço (o `--build` é necessário apenas se o código mudou):
-
-```bash
-docker compose up -d --build --force-recreate consul-config payment-api
-```
-
-Faça a troca sem pagamentos em andamento: um pagamento aberto continua vinculado ao provedor que o criou.
-
-### Pagamentos com Stripe (modo teste)
-
-Esta seção vale somente para `PAYMENT_PROVIDER=stripe`.
-
-O `payment-api` lê as credenciais do Stripe do Consul (`config/payment-api/payment.stripe.*`). O `consul-config` cadastra os valores a partir da seção `# --- Stripe / Payment ---` de `docker/.env`; nenhum microsserviço recebe esse arquivo diretamente.
-
-Use somente chaves de **teste**: no modo `stripe`, o serviço não sobe se `STRIPE_SECRET_KEY` não começar com `sk_test_` ou `rk_test_`. Nunca versione chaves.
+Preencha em `docker/.env` (modelo em `docker/.env.example`). O `consul-config` grava os valores no Consul; nenhum microsserviço recebe o arquivo diretamente.
 
 | Variável | Descrição |
 |---|---|
-| `STRIPE_SECRET_KEY` | Chave secreta de teste (`sk_test_...` ou chave restrita `rk_test_...`), em *Developers → API keys* no painel do Stripe |
-| `STRIPE_WEBHOOK_SECRET` | Segredo de assinatura do webhook (`whsec_...`), exibido pelo `stripe listen` ou pelo endpoint cadastrado no painel |
-| `PAYMENT_SUCCESS_URL` | Retorno após o pagamento; deve conter `{CHECKOUT_SESSION_ID}`. Para o app, use a rota de retorno do Gateway num endereço que o celular alcança, por exemplo `http://192.168.0.18:8080/payments/return/success?session_id={CHECKOUT_SESSION_ID}` |
-| `PAYMENT_CANCEL_URL` | Retorno quando o cliente desiste do pagamento, por exemplo `http://192.168.0.18:8080/payments/return/cancel` |
-| `PAYMENT_APP_SUCCESS_URL` | Opcional. Deep link do app para onde `/payments/return/success` redireciona; padrão `oma://payment/success` |
-| `PAYMENT_APP_CANCEL_URL` | Opcional. Deep link do app para onde `/payments/return/cancel` redireciona; padrão `oma://payment/cancel` |
+| `PAYMENT_PROVIDER` | `stripe` |
+| `STRIPE_SECRET_KEY` | Chave de **teste** (`sk_test_...` ou `rk_test_...`), em *Developers → API keys* no painel do Stripe |
+| `STRIPE_WEBHOOK_SECRET` | Segredo do webhook (`whsec_...`), exibido pelo `stripe listen` ou pelo endpoint cadastrado no painel |
+| `PAYMENT_SUCCESS_URL` | Rota de retorno do Gateway; deve conter `{CHECKOUT_SESSION_ID}`. Ex.: `http://192.168.0.18:8080/payments/return/success?session_id={CHECKOUT_SESSION_ID}` |
+| `PAYMENT_CANCEL_URL` | Ex.: `http://192.168.0.18:8080/payments/return/cancel` |
+| `PAYMENT_APP_SUCCESS_URL` / `PAYMENT_APP_CANCEL_URL` | Opcionais. Deep links do app; padrão `oma://payment/success` e `oma://payment/cancel` |
 
-No modo `stripe`, `PAYMENT_SUCCESS_URL` e `PAYMENT_CANCEL_URL` são obrigatórias (o `.env.example` as traz vazias porque o modo simulado não precisa delas). O `payment-api` acrescenta `order_id` às URLs de retorno de cada sessão. Use o IP da máquina na rede local (`ipconfig`) ou um túnel: `localhost` não funciona no celular. No Windows, libere a porta `8080` no firewall para a rede privada.
+As quatro variáveis obrigatórias são `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENT_SUCCESS_URL` e `PAYMENT_CANCEL_URL`: sem elas, ou com uma chave que não seja de teste, o `payment-api` não sobe. Nunca versione chaves. No celular, `localhost` não funciona: use o IP da máquina na rede local (`ipconfig`) ou um túnel e libere a porta `8080` no firewall do Windows para a rede privada.
 
-**Teste local com a Stripe CLI:**
+### Teste local com a Stripe CLI
 
-1. Instale a [Stripe CLI](https://docs.stripe.com/stripe-cli) e autentique-se na conta em modo de teste:
-
-   ```bash
-   stripe login
-   ```
-
-2. Encaminhe os webhooks para o Gateway e copie o segredo `whsec_...` exibido para `STRIPE_WEBHOOK_SECRET` em `docker/.env` (mantenha o comando rodando):
+1. Instale a [Stripe CLI](https://docs.stripe.com/stripe-cli), rode `stripe login` e deixe o encaminhamento de webhooks ativo:
 
    ```bash
    stripe listen --forward-to localhost:8080/payments/webhook
    ```
 
-3. Defina `PAYMENT_PROVIDER=stripe`, preencha `STRIPE_SECRET_KEY`, `PAYMENT_SUCCESS_URL` e `PAYMENT_CANCEL_URL` em `docker/.env` e suba os serviços (na primeira vez, inclua `--build`):
-
-   ```bash
-   cd docker
-   docker compose up -d
-   ```
-
-   Se você alterar `docker/.env` com os serviços em execução (por exemplo, um novo `whsec_...`), recarregue o Consul e reinicie o serviço afetado:
+2. Com o back-end no ar, preencha o `docker/.env` (o `whsec_...` é exibido pelo comando acima) e, na pasta `docker/`, recarregue o Consul e recrie o serviço (acrescente `--build` se o código mudou):
 
    ```bash
    docker compose up -d --force-recreate consul-config payment-api
    ```
 
-4. Autentique-se como cliente, crie um pedido em `POST /ws/orders` e inicie o pagamento:
-
-   ```http
-   POST /ws/payments/orders/{orderId}/checkout-session
-   Authorization: Bearer SEU_TOKEN_JWT
-   ```
-
-5. Abra o `checkoutUrl` da resposta e pague com um cartão de teste, usando qualquer data de validade futura, qualquer CVC e qualquer CEP.
-
-6. Acompanhe o `stripe listen`: o evento `checkout.session.completed` deve ser respondido com `200`. Em seguida, `GET /ws/payments/orders/{orderId}` retorna `APPROVED`, e `GET /ws/orders/{orderId}` retorna `CONFIRMED`.
+3. Autentique-se como cliente, crie um pedido em `POST /ws/orders` e chame `POST /ws/payments/orders/{orderId}/checkout-session`.
+4. Abra o `checkoutUrl` e pague com um cartão de teste (validade futura, CVC e CEP quaisquer).
+5. O `stripe listen` deve mostrar `checkout.session.completed` respondido com `200`; o pagamento fica `APPROVED` e o pedido, `CONFIRMED`.
 
 | Cartão de teste | Resultado |
 |---|---|
-| `4242 4242 4242 4242` | Pagamento aprovado |
+| `4242 4242 4242 4242` | Aprovado |
 | `4000 0025 0000 3155` | Exige autenticação 3D Secure; aprovado após autenticar |
-| `4000 0000 0000 0002` | Recusado (o Checkout mostra o erro e o cliente pode tentar outro cartão) |
+| `4000 0000 0000 0002` | Recusado (o cliente pode tentar outro cartão) |
 | `4000 0000 0000 9995` | Recusado por saldo insuficiente |
 
 Outros cenários:
 
-- **Sessão expirada:** expire a sessão com `stripe checkout sessions expire cs_test_...`. O pagamento passa a `EXPIRED` e o pedido é cancelado, liberando o estoque.
-- **Pagamento tardio:** espere a reserva do pedido expirar (10 minutos) antes de pagar com a sessão ainda aberta. O pedido não é confirmado e o pagamento é estornado (`REFUNDED`); o estorno aparece em *Payments* no painel do Stripe.
-- **Reenvio de evento:** `stripe events resend evt_...` reenvia um evento já processado; ele é respondido com `200` sem efeito.
+- **Sessão expirada:** `stripe checkout sessions expire cs_test_...`. O pagamento passa a `EXPIRED` e o pedido é cancelado.
+- **Pagamento tardio:** pague depois que a reserva expirar (10 minutos). O pagamento é estornado (`REFUNDED`).
+- **Reenvio de evento:** `stripe events resend evt_...` responde `200` sem efeito.
 
-O Consul configurado com `-dev` é para desenvolvimento local; ele não persiste suas chaves após a remoção/recriação do container. O script repopula o KV ao iniciar o Compose, usando as credenciais persistidas. Em produção, use Consul com ACL/TLS e um gerenciador de segredos apropriado em vez do modo de desenvolvimento.
+Para voltar ao modo simulado, defina `PAYMENT_PROVIDER=simulated`, esvazie `PAYMENT_SUCCESS_URL` e repita o comando do passo 2. Faça a troca sem pagamentos em andamento: um pagamento aberto continua vinculado ao provedor que o criou.
 
 ## Dados de demonstração (seed)
 
@@ -696,7 +703,7 @@ cd analytics-api
 ./mvnw spring-boot:run
 ```
 
-**Payment API** (por padrão em modo simulado, sem variáveis; com `PAYMENT_PROVIDER=stripe`, exige `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `PAYMENT_SUCCESS_URL` e `PAYMENT_CANCEL_URL` no ambiente)
+**Payment API** (modo simulado por padrão, sem variáveis de pagamento; para o Stripe, defina no ambiente as variáveis do [modo Stripe](#modo-stripe-opcional))
 
 ```bash
 cd payment-api
@@ -767,7 +774,7 @@ Para as rotas protegidas, utilize o JWT recebido no login.
 
 Os endpoints de disponibilidade e reservas são protegidos por credencial de serviço. Chamadas externas passam pelo Gateway; os microsserviços se comunicam diretamente pela rede interna usando as credenciais provisionadas no Consul. Não exponha nem envie esses segredos a clientes externos.
 
-Os exemplos de endpoints devem ser enviados ao endereço e à porta configurados para o Gateway ou para o serviço correspondente, conforme o teste desejado.
+Envie os exemplos ao endereço do Gateway (`http://localhost:8080`).
 
 ## Estrutura do repositório
 

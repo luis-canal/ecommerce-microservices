@@ -41,7 +41,9 @@ public class ProductSearchRepositoryImpl implements ProductSearchRepository {
                 criteria.subcategoryId(),
                 null,
                 null,
-                criteria.status()
+                criteria.status(),
+                criteria.inStockOnly(),
+                criteria.productIds()
         );
         query.select(builder.upper(product.get("currency")))
                 .distinct(true)
@@ -104,6 +106,12 @@ public class ProductSearchRepositoryImpl implements ProductSearchRepository {
             }
         }
 
+        if (criteria.productIds() != null) {
+            // Uma disjunção vazia é sempre falsa: nenhum ID permitido significa nenhum produto.
+            predicates.add(criteria.productIds().isEmpty()
+                    ? builder.disjunction()
+                    : product.get("id").in(criteria.productIds()));
+        }
         if (criteria.name() != null && !criteria.name().isBlank()) {
             String pattern = "%" + escapeLike(criteria.name().toLowerCase(Locale.ROOT)) + "%";
             predicates.add(builder.like(builder.lower(product.get("name")), pattern, '\\'));

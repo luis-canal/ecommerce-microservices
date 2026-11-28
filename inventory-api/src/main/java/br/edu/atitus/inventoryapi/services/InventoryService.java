@@ -33,6 +33,10 @@ import java.util.Map;
 @Transactional(readOnly = true)
 public class InventoryService {
 
+    private static final int MAX_BATCH_SIZE = 500;
+    // Igual ao tamanho máximo de página padrão do Spring Data, usado pelo catálogo.
+    private static final int MAX_LOOKUP_SIZE = 2000;
+
     private final InventoryRepository inventoryRepository;
     private final InventoryMovementRepository movementRepository;
     private final ProductApiClient productApiClient;
@@ -101,18 +105,7 @@ public class InventoryService {
     }
 
     public List<InventoryResponse> getAvailability(AvailabilityBatchRequest request) {
-        if (request == null || request.productIds() == null || request.productIds().isEmpty()) {
-            throw badRequest("Informe ao menos um productId.");
-        }
-        if (request.productIds().stream().anyMatch(id -> id == null || id <= 0)) {
-            throw badRequest("Todos os productIds devem ser positivos.");
-        }
-        if (request.productIds().size() > 500) {
-            throw badRequest("A consulta em lote aceita no máximo 500 produtos.");
-        }
-        if (request.productIds().stream().distinct().count() != request.productIds().size()) {
-            throw badRequest("A lista de productIds não pode conter duplicados.");
-        }
+        validateBatchRequest(request, MAX_BATCH_SIZE);
 
         List<InventoryEntity> inventory = inventoryRepository.findAllByProductIdIn(request.productIds());
         Map<Long, InventoryEntity> byProductId = new HashMap<>();
@@ -127,6 +120,24 @@ public class InventoryService {
 
         return request.productIds().stream()
                 .map(byProductId::get)
+                .map(InventoryResponse::from)
+                .toList();
+    }
+
+    /**
+     * Consulta em lote tolerante a ausências: produtos sem registro de estoque são omitidos
+     * da resposta, em vez de resultarem em 404. Usada pelo catálogo.
+     */
+    public List<InventoryResponse> lookupAvailability(AvailabilityBatchRequest request) {
+        validateBatchRequest(request, MAX_LOOKUP_SIZE);
+        return inventoryRepository.findAllByProductIdIn(request.productIds()).stream()
+                .map(InventoryResponse::from)
+                .toList();
+    }
+
+    /** Todos os registros com disponibilidade (físico menos reservado) de pelo menos uma unidade. */
+    public List<InventoryResponse> getInStock() {
+        return inventoryRepository.findAllInStock().stream()
                 .map(InventoryResponse::from)
                 .toList();
     }
@@ -275,6 +286,21 @@ public class InventoryService {
             String reason
     ) {
         movementRepository.save(new InventoryMovementEntity(inventory, movementType, quantityDelta, reason));
+    }
+
+    private void validateBatchRequest(AvailabilityBatchRequest request, int maxSize) {
+        if (request == null || request.productIds() == null || request.productIds().isEmpty()) {
+            throw badRequest("Informe ao menos um productId.");
+        }
+        if (request.productIds().stream().anyMatch(id -> id == null || id <= 0)) {
+            throw badRequest("Todos os productIds devem ser positivos.");
+        }
+        if (request.productIds().size() > maxSize) {
+            throw badRequest("A consulta em lote aceita no máximo " + maxSize + " produtos.");
+        }
+        if (request.productIds().stream().distinct().count() != request.productIds().size()) {
+            throw badRequest("A lista de productIds não pode conter duplicados.");
+        }
     }
 
     private void validateMovementRequest(StockMovementRequest request) {
