@@ -260,7 +260,7 @@ class ProductServiceJpaTest {
                 () -> productService.update(99L, null)
         );
 
-        assertEquals("Produto não encontrado", exception.getMessage());
+        assertEquals("Produto não encontrado.", exception.getMessage());
     }
 
     @Test

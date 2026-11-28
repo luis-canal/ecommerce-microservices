@@ -43,6 +43,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 import static org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup;
@@ -64,6 +65,7 @@ class WsProductControllerTest {
         mockMvc = standaloneSetup(new WsProductController(
                 service, new AuthorizationService(), imageService, objectMapper))
                 .setCustomArgumentResolvers(new PageableHandlerMethodArgumentResolver())
+                .setControllerAdvice(new ApiExceptionHandler())
                 .build();
     }
 
@@ -267,12 +269,13 @@ class WsProductControllerTest {
     }
 
     @Test
-    void nonGetEndpointsKeepPreviousTypeMismatchHandling() throws Exception {
+    void nonGetEndpointsRejectNonNumericIdWithBadRequest() throws Exception {
         mockMvc.perform(patch("/ws/products/abc/status")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"active\":false}")
                         .header("X-User-Type", 0))
-                .andExpect(status().isInternalServerError());
+                .andExpect(status().isBadRequest())
+                .andExpect(content().string("Parâmetro inválido: id."));
     }
 
     private static ProductResponse productResponse(boolean active) {
