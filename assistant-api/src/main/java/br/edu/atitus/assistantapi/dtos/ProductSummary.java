@@ -29,7 +29,10 @@ public record ProductSummary(
         String environment,
         String promotionMessage,
         String targetCurrency,
-        BigDecimal convertedPrice
+        BigDecimal convertedPrice,
+        // Nulos quando o product-api não conseguiu consultar o estoque.
+        Long availableQuantity,
+        Boolean inStock
 ) {
 
     @JsonIgnoreProperties(ignoreUnknown = true)

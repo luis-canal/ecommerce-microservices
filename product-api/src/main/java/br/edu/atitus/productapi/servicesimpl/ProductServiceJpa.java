@@ -12,6 +12,8 @@ import br.edu.atitus.productapi.repositories.ProductRepository;
 import br.edu.atitus.productapi.repositories.SubcategoryRepository;
 import br.edu.atitus.productapi.services.ProductService;
 import jakarta.persistence.EntityNotFoundException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -28,21 +30,27 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 @Service
 public class ProductServiceJpa implements ProductService {
+
+    private static final Logger log = LoggerFactory.getLogger(ProductServiceJpa.class);
 
     private final ProductRepository repository;
     private final CurrencyClientService currencyClientService;
     private final SubcategoryRepository subcategoryRepository;
     private final ProductImageService productImageService;
+    private final InventoryClientService inventoryClientService;
 
     public ProductServiceJpa(
             ProductRepository repository,
             CurrencyClientService currencyClientService,
             SubcategoryRepository subcategoryRepository,
-            ProductImageService productImageService
+            ProductImageService productImageService,
+            InventoryClientService inventoryClientService
     ) {
+        this.inventoryClientService = inventoryClientService;
         this.productImageService = productImageService;
         this.repository = repository;
         this.currencyClientService = currencyClientService;
@@ -95,7 +103,9 @@ public class ProductServiceJpa implements ProductService {
                 .orElseThrow(() -> new EntityNotFoundException("Produto não encontrado."));
         String environment = "Product API running in port " + serverPort;
 
-        return getResponse(product, productImageService.findByProductId(product.getId()), environment, targetCurrency);
+        var response = getResponse(
+                product, productImageService.findByProductId(product.getId()), environment, targetCurrency);
+        return withAvailability(response, findAvailability(List.of(product.getId())));
     }
 
     /** Detalhe administrativo: retorna o produto mesmo se ele, a subcategoria ou a categoria estiverem inativos. */
@@ -106,7 +116,9 @@ public class ProductServiceJpa implements ProductService {
                 .orElseThrow(() -> new EntityNotFoundException("Produto não encontrado."));
         String environment = "Product API running in port " + serverPort;
 
-        return getResponse(product, productImageService.findByProductId(product.getId()), environment, targetCurrency);
+        var response = getResponse(
+                product, productImageService.findByProductId(product.getId()), environment, targetCurrency);
+        return withAvailability(response, findAvailability(List.of(product.getId())));
     }
 
     @Override
@@ -121,23 +133,60 @@ public class ProductServiceJpa implements ProductService {
         String responseCurrency = targetCurrency == null || targetCurrency.isBlank()
                 ? "BRL"
                 : targetCurrency.trim();
+        Map<Long, Long> inStockAvailability = null;
+        if (validatedCriteria.inStockOnly()) {
+            inStockAvailability = queryInventory(inventoryClientService::findInStock);
+            // Sem o inventory-api não há como filtrar: o catálogo segue completo, com disponibilidade nula.
+            if (inStockAvailability != null) {
+                validatedCriteria = validatedCriteria.restrictedTo(inStockAvailability.keySet());
+            }
+        }
         Map<String, BigDecimal> conversionRatesToBrl = needsPriceConversion(validatedCriteria, pageable)
                 ? getConversionRatesToBrl(repository.findCurrencies(validatedCriteria))
                 : Map.of();
         var products = repository.search(validatedCriteria, pageable, conversionRatesToBrl);
         String environment = "Product API running in port " + serverPort;
+        var pageIds = products.getContent().stream().map(ProductEntity::getId).toList();
         // Uma única consulta para as imagens de todos os produtos da página (sem N+1).
-        var imagesByProduct = productImageService.findByProductIds(
-                products.getContent().stream().map(ProductEntity::getId).toList()
-        );
+        var imagesByProduct = productImageService.findByProductIds(pageIds);
+        // Uma única chamada ao inventory-api por requisição: com o filtro inStock, ela já foi feita acima.
+        Map<Long, Long> availability = validatedCriteria.inStockOnly()
+                ? inStockAvailability
+                : findAvailability(pageIds);
 
         return products.map(
-                entity -> getResponse(
-                        entity,
-                        imagesByProduct.getOrDefault(entity.getId(), List.of()),
-                        environment,
-                        responseCurrency
+                entity -> withAvailability(
+                        getResponse(
+                                entity,
+                                imagesByProduct.getOrDefault(entity.getId(), List.of()),
+                                environment,
+                                responseCurrency
+                        ),
+                        availability
                 )
+        );
+    }
+
+    /** Retorna null quando o inventory-api não responde; produto ausente no mapa não tem estoque. */
+    private Map<Long, Long> findAvailability(List<Long> productIds) {
+        if (productIds.isEmpty()) {
+            return Map.of();
+        }
+        return queryInventory(() -> inventoryClientService.findAvailability(productIds));
+    }
+
+    private Map<Long, Long> queryInventory(Supplier<Map<Long, Long>> query) {
+        try {
+            return query.get();
+        } catch (Exception exception) {
+            log.warn("Disponibilidade de estoque não consultada: {}", exception.getMessage());
+            return null;
+        }
+    }
+
+    private ProductResponse withAvailability(ProductResponse response, Map<Long, Long> availability) {
+        return response.withAvailability(
+                availability == null ? null : availability.getOrDefault(response.id(), 0L)
         );
     }
 
@@ -284,7 +333,9 @@ public class ProductServiceJpa implements ProductService {
                 criteria.subcategoryId(),
                 criteria.minPrice(),
                 criteria.maxPrice(),
-                criteria.status()
+                criteria.status(),
+                criteria.inStockOnly(),
+                criteria.productIds()
         );
     }
 

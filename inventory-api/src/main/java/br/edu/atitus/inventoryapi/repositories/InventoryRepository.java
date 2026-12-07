@@ -28,6 +28,13 @@ public interface InventoryRepository extends JpaRepository<InventoryEntity, Long
 
     @Query("""
             select i from InventoryEntity i
+            where i.quantityOnHand > i.quantityReserved
+            order by i.productId
+            """)
+    List<InventoryEntity> findAllInStock();
+
+    @Query("""
+            select i from InventoryEntity i
             where i.quantityOnHand = i.quantityReserved
             """)
     Page<InventoryEntity> findOutOfStock(Pageable pageable);

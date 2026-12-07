@@ -3,6 +3,7 @@ package br.edu.atitus.productapi.servicesimpl;
 import br.edu.atitus.productapi.dtos.CurrencyResponse;
 import br.edu.atitus.productapi.dtos.ProductImageResponse;
 import br.edu.atitus.productapi.dtos.ProductRequest;
+import br.edu.atitus.productapi.dtos.ProductResponse;
 import br.edu.atitus.productapi.dtos.ProductSearchCriteria;
 import br.edu.atitus.productapi.dtos.ProductStatusRequest;
 import br.edu.atitus.productapi.dtos.ProductUpdateRequest;
@@ -23,9 +24,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.math.BigDecimal;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -33,6 +37,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ProductServiceJpaTest {
@@ -42,6 +47,7 @@ class ProductServiceJpaTest {
     private CurrencyClientService currencyClientService;
     private ProductServiceJpa productService;
     private ProductImageService productImageService;
+    private InventoryClientService inventoryClientService;
 
     @BeforeEach
     void setUp() {
@@ -49,8 +55,10 @@ class ProductServiceJpaTest {
         subcategoryRepository = mock(SubcategoryRepository.class);
         currencyClientService = mock(CurrencyClientService.class);
         productImageService = mock(ProductImageService.class);
+        inventoryClientService = mock(InventoryClientService.class);
         productService = new ProductServiceJpa(
-                repository, currencyClientService, subcategoryRepository, productImageService);
+                repository, currencyClientService, subcategoryRepository, productImageService,
+                inventoryClientService);
         ReflectionTestUtils.setField(productService, "serverPort", "8000");
         ReflectionTestUtils.setField(productService, "promotionMessage", "Test promotion");
         when(repository.findByIdAndActiveTrueAndSubcategory_ActiveTrueAndSubcategory_Category_ActiveTrue(1L))
@@ -252,7 +260,7 @@ class ProductServiceJpaTest {
                 () -> productService.update(99L, null)
         );
 
-        assertEquals("Produto não encontrado", exception.getMessage());
+        assertEquals("Produto não encontrado.", exception.getMessage());
     }
 
     @Test
@@ -400,6 +408,125 @@ class ProductServiceJpaTest {
 
         verify(repository).findCurrencies(criteria);
         verify(repository).search(criteria, PageRequest.of(0, 10), java.util.Map.of("BRL", BigDecimal.ONE));
+    }
+
+    @Test
+    void listsAvailabilityWithASingleBatchCallIncludingZeroAndMissingRecords() {
+        var pageable = PageRequest.of(0, 10);
+        when(repository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(product(1L), product(2L), product(3L)), pageable, 3));
+        // 2 tem estoque zerado e 3 não tem registro no inventory-api.
+        when(inventoryClientService.findAvailability(List.of(1L, 2L, 3L))).thenReturn(Map.of(1L, 5L, 2L, 0L));
+
+        var content = productService.findAll(
+                new ProductSearchCriteria(null, null, null, null, null), pageable, "USD").getContent();
+
+        assertEquals(List.of(5L, 0L, 0L), content.stream().map(ProductResponse::availableQuantity).toList());
+        assertEquals(List.of(true, false, false), content.stream().map(ProductResponse::inStock).toList());
+        verify(inventoryClientService, times(1)).findAvailability(List.of(1L, 2L, 3L));
+        verify(inventoryClientService, never()).findInStock();
+    }
+
+    @Test
+    void keepsListingWithNullAvailabilityWhenInventoryIsUnavailable() {
+        var pageable = PageRequest.of(0, 10);
+        when(repository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(product(1L), product(2L)), pageable, 2));
+        when(inventoryClientService.findAvailability(any()))
+                .thenThrow(new IllegalStateException("inventory unavailable"));
+
+        var page = productService.findAll(
+                new ProductSearchCriteria(null, null, null, null, null), pageable, "USD");
+
+        assertEquals(2, page.getTotalElements());
+        page.getContent().forEach(response -> {
+            assertNull(response.availableQuantity());
+            assertNull(response.inStock());
+            assertEquals("Name", response.name());
+        });
+    }
+
+    @Test
+    void doesNotCallInventoryForAnEmptyPage() {
+        when(repository.search(any(), any(), any())).thenReturn(new PageImpl<>(List.of()));
+
+        productService.findAll(new ProductSearchCriteria(null, null, null, null, null), PageRequest.of(0, 10), "BRL");
+
+        verifyNoInteractions(inventoryClientService);
+    }
+
+    @Test
+    void inStockFilterRestrictsTheSearchAndReusesTheSameInventoryCall() {
+        var criteria = new ProductSearchCriteria(
+                null, null, null, null, null, ProductStatusFilter.ACTIVE, true, null);
+        var pageable = PageRequest.of(0, 10);
+        when(inventoryClientService.findInStock()).thenReturn(Map.of(1L, 4L));
+        when(repository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(product(1L)), pageable, 1));
+
+        var response = productService.findAll(criteria, pageable, "USD").getContent().get(0);
+
+        assertEquals(4L, response.availableQuantity());
+        assertEquals(true, response.inStock());
+        verify(repository).search(criteria.restrictedTo(Set.of(1L)), pageable, Map.of());
+        verify(inventoryClientService, times(1)).findInStock();
+        verify(inventoryClientService, never()).findAvailability(any());
+    }
+
+    @Test
+    void inStockFilterAlsoLimitsTheCurrenciesLookedUpForPriceSearch() {
+        var criteria = new ProductSearchCriteria(
+                null, null, null, new BigDecimal("10"), null, ProductStatusFilter.ACTIVE, true, null);
+        when(inventoryClientService.findInStock()).thenReturn(Map.of());
+        when(repository.findCurrencies(any())).thenReturn(List.of());
+        when(repository.search(any(), any(), any())).thenReturn(new PageImpl<>(List.of()));
+
+        productService.findAll(criteria, PageRequest.of(0, 10), "BRL");
+
+        verify(repository).findCurrencies(criteria.restrictedTo(Set.of()));
+    }
+
+    @Test
+    void inStockFilterIsIgnoredWhenInventoryIsUnavailable() {
+        var criteria = new ProductSearchCriteria(
+                null, null, null, null, null, ProductStatusFilter.ACTIVE, true, null);
+        var pageable = PageRequest.of(0, 10);
+        when(inventoryClientService.findInStock()).thenThrow(new IllegalStateException("inventory unavailable"));
+        when(repository.search(any(), any(), any()))
+                .thenReturn(new PageImpl<>(List.of(product(1L)), pageable, 1));
+
+        var response = productService.findAll(criteria, pageable, "USD").getContent().get(0);
+
+        assertNull(response.availableQuantity());
+        assertNull(response.inStock());
+        verify(repository).search(criteria, pageable, Map.of());
+        // Não insiste com uma segunda chamada a um serviço que acabou de falhar.
+        verify(inventoryClientService, never()).findAvailability(any());
+    }
+
+    @Test
+    void detailReportsAvailabilityZeroAndUnavailableStates() throws Exception {
+        when(inventoryClientService.findAvailability(List.of(1L)))
+                .thenReturn(Map.of(1L, 1L))
+                .thenReturn(Map.of())
+                .thenThrow(new IllegalStateException("inventory unavailable"));
+
+        var available = productService.findById(1L, "USD");
+        var withoutRecord = productService.findById(1L, "USD");
+        var unavailable = productService.findById(1L, "USD");
+
+        assertEquals(1L, available.availableQuantity());
+        assertEquals(true, available.inStock());
+        assertEquals(0L, withoutRecord.availableQuantity());
+        assertEquals(false, withoutRecord.inStock());
+        assertNull(unavailable.availableQuantity());
+        assertNull(unavailable.inStock());
+    }
+
+    private ProductEntity product(Long id) {
+        var product = product();
+        product.setId(id);
+        return product;
     }
 
     private ProductEntity product() {

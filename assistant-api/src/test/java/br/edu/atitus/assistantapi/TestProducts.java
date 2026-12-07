@@ -14,7 +14,7 @@ public final class TestProducts {
         return new ProductSummary(id, name, "Marca Gaúcha", "M-" + id, description, "BRL", new BigDecimal("50.00"),
                 "https://example.com/" + id + ".jpg", List.of(), id * 10, subcategory, id * 100, category,
                 "MULTI_UNIT", true, "Product API running in port 8000", "Nenhuma Promoção Ativa", "BRL",
-                new BigDecimal("50.00"));
+                new BigDecimal("50.00"), 5L, true);
     }
 
     public static List<ProductSummary> catalog() {

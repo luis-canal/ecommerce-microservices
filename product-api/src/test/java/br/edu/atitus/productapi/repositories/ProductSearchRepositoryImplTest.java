@@ -27,8 +27,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @DataJpaTest(properties = {
         "spring.cloud.consul.enabled=false",
@@ -58,11 +61,20 @@ class ProductSearchRepositoryImplTest {
     private ProductRepository repository;
 
     @Autowired
+    private CategoryRepository categoryRepository;
+
+    @Autowired
+    private SubcategoryRepository subcategoryRepository;
+
+    @Autowired
     private EntityManager entityManager;
 
     private CategoryEntity activeCategory;
+    private CategoryEntity inactiveCategory;
     private SubcategoryEntity activeSubcategory;
+    private SubcategoryEntity inactiveSubcategory;
     private SubcategoryEntity subcategoryOfInactiveCategory;
+    private SubcategoryEntity inactiveSubcategoryOfInactiveCategory;
 
     @BeforeEach
     void seed() {
@@ -70,10 +82,15 @@ class ProductSearchRepositoryImplTest {
         entityManager.createQuery("delete from ProductEntity").executeUpdate();
 
         activeCategory = category("Categoria status ativa", true);
-        CategoryEntity inactiveCategory = category("Categoria status inativa", false);
+        inactiveCategory = category("Categoria status inativa", false);
         activeSubcategory = subcategory(activeCategory, "Sub ativa", true);
-        SubcategoryEntity inactiveSubcategory = subcategory(activeCategory, "Sub inativa", false);
+        inactiveSubcategory = subcategory(activeCategory, "Sub inativa", false);
         subcategoryOfInactiveCategory = subcategory(inactiveCategory, "Sub da categoria inativa", true);
+        inactiveSubcategoryOfInactiveCategory = subcategory(
+                inactiveCategory,
+                "Sub inativa da categoria inativa",
+                false
+        );
 
         product("Cuia ativa barata", activeSubcategory, true, "BRL", "50.00");
         product("Cuia ativa cara", activeSubcategory, true, "BRL", "150.00");
@@ -86,6 +103,33 @@ class ProductSearchRepositoryImplTest {
         product("Garrafa importada inativa", activeSubcategory, false, "USD", "10.00");
         entityManager.flush();
         entityManager.clear();
+    }
+
+    @Test
+    void administrativeCategoryAndSubcategoryQueriesIncludeInactiveEntities() {
+        var pageable = PageRequest.of(0, 100, Sort.by("name"));
+
+        var categories = categoryRepository.findAllByOrderByNameAsc(pageable);
+        assertTrue(categories.getContent().stream()
+                .anyMatch(category -> category.getId().equals(activeCategory.getId())));
+        assertTrue(categories.getContent().stream()
+                .anyMatch(category -> category.getId().equals(inactiveCategory.getId())));
+
+        var subcategories = subcategoryRepository.findAllByOrderByNameAsc(pageable);
+        assertTrue(subcategories.getContent().stream()
+                .anyMatch(subcategory -> subcategory.getId().equals(inactiveSubcategory.getId())));
+        assertTrue(subcategories.getContent().stream()
+                .anyMatch(subcategory -> subcategory.getId().equals(inactiveSubcategoryOfInactiveCategory.getId())));
+
+        var childrenOfInactiveCategory = subcategoryRepository.findAllByCategory_IdOrderByNameAsc(
+                inactiveCategory.getId(),
+                pageable
+        );
+        assertEquals(2, childrenOfInactiveCategory.getTotalElements());
+        assertTrue(childrenOfInactiveCategory.getContent().stream()
+                .anyMatch(subcategory -> subcategory.getId().equals(subcategoryOfInactiveCategory.getId())));
+        assertTrue(childrenOfInactiveCategory.getContent().stream()
+                .anyMatch(subcategory -> subcategory.getId().equals(inactiveSubcategoryOfInactiveCategory.getId())));
     }
 
     @Test
@@ -195,6 +239,42 @@ class ProductSearchRepositoryImplTest {
         assertEquals(List.of("BRL"), repository.findCurrencies(status(ProductStatusFilter.ACTIVE)));
         assertEquals(List.of("BRL", "USD"),
                 repository.findCurrencies(status(ProductStatusFilter.INACTIVE)).stream().sorted().toList());
+    }
+
+    @Test
+    void productIdRestrictionKeepsPaginationTotalAndActiveRule() {
+        // Inclui um inativo e um de categoria inativa: a restrição não os torna visíveis.
+        var ids = idsOf("Cuia ativa barata", "Cuia ativa cara", "Cuia inativa", "Cuia em categoria inativa");
+        var restricted = status(ProductStatusFilter.ACTIVE).restrictedTo(ids);
+
+        var first = repository.search(restricted, PageRequest.of(0, 1, Sort.by("name")), RATES);
+        var second = repository.search(restricted, PageRequest.of(1, 1, Sort.by("name")), RATES);
+
+        assertEquals(2, first.getTotalElements());
+        assertEquals(2, first.getTotalPages());
+        assertEquals(List.of("Cuia ativa barata"), names(first));
+        assertEquals(List.of("Cuia ativa cara"), names(second));
+        assertEquals(List.of("Cuia ativa cara"),
+                names(search(status(ProductStatusFilter.ACTIVE).restrictedTo(idsOf("Cuia ativa cara")))));
+    }
+
+    @Test
+    void emptyProductIdRestrictionMatchesNothing() {
+        var nothing = status(ProductStatusFilter.ACTIVE).restrictedTo(Set.of());
+
+        var page = search(nothing);
+
+        assertEquals(0, page.getTotalElements());
+        assertTrue(page.getContent().isEmpty());
+        assertTrue(repository.findCurrencies(nothing).isEmpty());
+    }
+
+    private Set<Long> idsOf(String... names) {
+        var wanted = List.of(names);
+        return search(status(ProductStatusFilter.ALL)).getContent().stream()
+                .filter(product -> wanted.contains(product.getName()))
+                .map(ProductEntity::getId)
+                .collect(Collectors.toSet());
     }
 
     private Page<ProductEntity> search(ProductSearchCriteria criteria) {

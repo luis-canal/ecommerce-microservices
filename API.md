@@ -1,14 +1,16 @@
 # Documentação da API
 
-Guia para integração com os fluxos de autenticação, catálogo e estoque deste repositório. As rotas abaixo são relativas à URL-base do **API Gateway**; a porta e o host dependem da configuração do ambiente.
+Guia para integração com os fluxos deste repositório. Os exemplos usam a URL-base do **API Gateway** `http://localhost:8080`; ajuste o host somente se o Gateway estiver publicado em outro endereço.
 
 ## Convenções
 
+- A URL-base usada nos exemplos é `http://localhost:8080`.
 - Envie e receba JSON com `Content-Type: application/json` e `Accept: application/json`, salvo respostas sem corpo. Respostas de erro usam `Content-Type: text/plain; charset=UTF-8`.
 - IDs são inteiros de 64 bits (`Long` no servidor); preços são números decimais.
 - Erros retornam uma mensagem em texto simples, específica para a causa sempre que possível. O Gateway preserva o status e o corpo de erro dos serviços; uma requisição protegida sem JWT válido recebe `401 Unauthorized` com `"Token ausente, inválido ou revogado."`. Falhas inesperadas retornam uma mensagem segura, sem detalhes técnicos.
 - As rotas `/ws/**` são protegidas pelo Gateway. Envie `Authorization: Bearer <token>`; **não** envie manualmente os cabeçalhos internos `X-User-Id`, `X-User-Type` ou `X-User-Email`. O Gateway os remove da requisição recebida do cliente e propaga os valores derivados do JWT.
 - Tokens JWT expiram em 24 horas. O logout revoga o token até a expiração.
+- As rotas internas marcadas neste documento são destinadas somente à comunicação entre serviços, nunca ao frontend. Placeholders como `<SERVICE_TOKEN>` e `<JWT_CLIENT>` são ilustrativos; não substitua por segredos em código ou documentação pública.
 - O tipo de usuário de cadastro público é sempre `Common`. A conta administradora é provisionada no banco; não há rota separada de login administrativo.
 
 ### Formato das falhas
@@ -206,6 +208,8 @@ Consulta a taxa de conversão entre dois códigos de moeda. Os parâmetros `sour
 
 Lista produtos ativos em páginas. Também exclui produtos cuja subcategoria ou categoria esteja inativa.
 
+Cada item informa a [disponibilidade de estoque](#disponibilidade-de-estoque-availablequantity-e-instock); produtos esgotados aparecem na lista, a menos que `inStock=true` seja enviado.
+
 Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui é ignorado e o resultado continua contendo somente produtos ativos. Para listar produtos inativos, use [`GET /ws/products`](#listar-produtos-administrador-incluindo-inativos) (administrador).
 
 **Autenticação:** Não.
@@ -221,6 +225,7 @@ Este endpoint não aceita filtro de status: um parâmetro `status` enviado aqui 
 | `subcategoryId` | integer (`Long`) | Não | Filtra pelo ID da subcategoria. |
 | `minPrice` | number (`BigDecimal`) | Não | Preço mínimo inclusivo, não negativo; sempre interpretado em BRL. |
 | `maxPrice` | number (`BigDecimal`) | Não | Preço máximo inclusivo, não negativo e maior ou igual a `minPrice`; sempre interpretado em BRL. |
+| `inStock` | boolean | Não | `true` retorna somente produtos ativos com `availableQuantity >= 1`, com `totalElements`/`totalPages` já filtrados. `false` ou ausente: sem filtro de estoque. Não é aplicado se o estoque estiver indisponível. |
 | `targetCurrency` | string | Não | Moeda dos preços convertidos na resposta. Padrão: `BRL`. |
 | `page` | integer | Não | Página baseada em zero. Padrão: `0`. |
 | `size` | integer | Não | Itens por página. Padrão: `10`. |
@@ -258,7 +263,9 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 75.0
+      "convertedPrice": 75.0,
+      "availableQuantity": 1,
+      "inStock": true
     }
   ],
   "pageable": {
@@ -280,9 +287,67 @@ Retorna uma página Spring Data. `price` é o valor original e `convertedPrice` 
 
 | Status | Quando ocorre | Exemplo de corpo atual |
 |---|---|---|
-| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"` ou `"Parâmetro inválido: minPrice."` |
+| `400 Bad Request` | Parâmetro inválido, faixa de preço invertida/negativa ou campo de ordenação não suportado. | `"O preço mínimo não pode ser superior ao preço máximo"`, `"Parâmetro inválido: minPrice."` ou `"Parâmetro inválido: inStock."` |
 | `503 Service Unavailable` | Não foi possível obter conversão para BRL necessária aos filtros ou à ordenação por preço. | `"Não foi possível converter os preços para BRL"` (texto simples) |
 | `500 Internal Server Error` | Outra falha inesperada no serviço. | `"Ocorreu um erro interno. Tente novamente mais tarde."` |
+
+### Disponibilidade de estoque (`availableQuantity` e `inStock`)
+
+Campos acrescentados a cada produto de `GET /products` e `GET /products/{id}`. Os demais campos não mudaram. As respostas de `GET /ws/products` e `GET /ws/products/{id}` usam o mesmo formato e também os trazem; o filtro `inStock`, porém, existe somente em `GET /products`.
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `availableQuantity` | integer ou `null` | Quantidade física menos quantidade reservada (mesmo cálculo do `inventory-api`). `0` quando não há registro de estoque. |
+| `inStock` | boolean ou `null` | `true` quando `availableQuantity >= 1`. |
+
+| Situação | `availableQuantity` | `inStock` |
+|---|---:|---|
+| Há unidades disponíveis (exemplo: 7) | `7` | `true` |
+| Estoque zerado ou totalmente reservado | `0` | `false` |
+| Produto sem registro de estoque | `0` | `false` |
+| `inventory-api` indisponível ou com erro | `null` | `null` |
+
+A disponibilidade reflete o momento da consulta: não há cache nem reserva de estoque, e a validação definitiva continua no checkout.
+
+```bash
+# Somente produtos disponíveis
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'sort=name,asc' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
+
+# Disponibilidade de um produto
+curl -i 'http://localhost:8080/products/17?targetCurrency=BRL' \
+  -H 'Accept: application/json'
+```
+
+#### Comportamento com o estoque indisponível
+
+Se o `inventory-api` não responder (fora do ar, timeout, erro ou circuito aberto):
+
+- `GET /products` e `GET /products/{id}` continuam respondendo normalmente (`200 OK`);
+- `availableQuantity` e `inStock` vêm como `null`;
+- `inStock=true` **não é aplicado**: a listagem traz todos os produtos ativos, e `totalElements`/`totalPages` correspondem a essa lista sem filtro de estoque.
+
+O front deve tratar `null` como "disponibilidade não informada", e não como disponível ou esgotado. O `product-api` tenta a consulta 3 vezes (200 ms de espera, timeout de 1 s) e, com o circuito aberto, responde sem chamar o estoque por 30 s; depois disso volta a consultar.
+
+Exemplo, omitindo os demais campos:
+
+```json
+{
+  "content": [
+    {
+      "id": 17,
+      "name": "Cuia artesanal",
+      "availableQuantity": null,
+      "inStock": null
+    }
+  ],
+  "totalElements": 1
+}
+```
 
 ### Buscar produto por ID
 
@@ -338,7 +403,9 @@ Mesmo formato do item em [listar produtos](#listar-pesquisar-filtrar-e-ordenar-p
   "environment": "Product API running in port 8080",
   "promotionMessage": "Nenhuma Promoção Ativa",
   "targetCurrency": "USD",
-  "convertedPrice": 15.0
+  "convertedPrice": 15.0,
+  "availableQuantity": 1,
+  "inStock": true
 }
 ```
 
@@ -581,7 +648,9 @@ Mesmo formato de página de `GET /products`. Exemplo de item de produto inativo:
       "environment": "Product API running in port 8080",
       "promotionMessage": "Nenhuma Promoção Ativa",
       "targetCurrency": "BRL",
-      "convertedPrice": 80.0
+      "convertedPrice": 80.0,
+      "availableQuantity": 0,
+      "inStock": false
     }
   ],
   "totalElements": 1,
@@ -736,6 +805,27 @@ Lista categorias ativas, ordenadas por nome.
 |---|---|---|
 | `500 Internal Server Error` | Falha inesperada ao consultar categorias. | `"Ocorreu um erro interno. Tente novamente mais tarde."` |
 
+### Listar todas as categorias (administrador)
+
+**`GET /ws/categories`**
+
+Lista categorias ativas e inativas, ordenadas por nome por padrão. A resposta é paginada.
+
+**Autenticação:** Sim — administrador.
+
+**Query parameters:** `page` (padrão `0`), `size` (padrão `10`) e `sort` (padrão `name,asc`).
+
+**Sucesso — `200 OK`**
+
+Retorna uma página de objetos no mesmo formato de `GET /categories`, incluindo o campo `active`.
+
+**Erros comuns**
+
+| Status | Quando ocorre |
+|---|---|
+| `401 Unauthorized` | Token ausente, inválido ou revogado. |
+| `403 Forbidden` | Usuário autenticado sem permissão administrativa. |
+
 ### Listar subcategorias de uma categoria
 
 **`GET /categories/{id}/subcategories`**
@@ -776,6 +866,52 @@ Lista subcategorias ativas, ordenadas por nome. Se a categoria não existir ou e
 | `400 Bad Request` | `id` não numérico. | `"Parâmetro inválido: id"` (texto simples) |
 | `404 Not Found` | Categoria inexistente ou inativa. | `"Categoria não encontrada ou inativa."` |
 | `500 Internal Server Error` | Falha inesperada ao consultar. | `"Ocorreu um erro interno. Tente novamente mais tarde."` |
+
+### Listar todas as subcategorias (administrador)
+
+**`GET /ws/subcategories`**
+
+Lista subcategorias ativas e inativas, ordenadas por nome por padrão. A resposta é paginada.
+
+**Autenticação:** Sim — administrador.
+
+**Query parameters:** `page` (padrão `0`), `size` (padrão `10`) e `sort` (padrão `name,asc`).
+
+**Sucesso — `200 OK`**
+
+Retorna uma página de objetos no mesmo formato de `GET /categories/{id}/subcategories`, incluindo o campo `active`.
+
+**Erros comuns**
+
+| Status | Quando ocorre |
+|---|---|
+| `401 Unauthorized` | Token ausente, inválido ou revogado. |
+| `403 Forbidden` | Usuário autenticado sem permissão administrativa. |
+
+### Listar subcategorias de uma categoria (administrador)
+
+**`GET /ws/categories/{id}/subcategories`**
+
+Lista as subcategorias ativas e inativas da categoria indicada, mesmo que a categoria esteja inativa. A resposta é paginada e ordenada por nome por padrão. Se a categoria não existir, retorna `404`.
+
+**Autenticação:** Sim — administrador.
+
+**Path parameter:** `id` — ID da categoria.
+
+**Query parameters:** `page` (padrão `0`), `size` (padrão `10`) e `sort` (padrão `name,asc`).
+
+**Sucesso — `200 OK`**
+
+Retorna uma página de objetos no mesmo formato de `GET /categories/{id}/subcategories`, incluindo o campo `active`.
+
+**Erros comuns**
+
+| Status | Quando ocorre |
+|---|---|
+| `400 Bad Request` | `id` não numérico. |
+| `401 Unauthorized` | Token ausente, inválido ou revogado. |
+| `403 Forbidden` | Usuário autenticado sem permissão administrativa. |
+| `404 Not Found` | Categoria não encontrada. |
 
 ### Criar categoria
 
@@ -1031,7 +1167,9 @@ As rotas administrativas exigem JWT de administrador. Consultas de disponibilida
 | `GET /ws/inventory/{productId}` | Administrador | Consulta saldo, tipo, limite de estoque baixo e timestamps. |
 | `GET /ws/inventory` | Administrador | Lista com paginação e filtros `productType` e `lowStock`. |
 | `GET /ws/inventory/{productId}/availability` | Serviço interno | Consulta saldo e disponibilidade de um produto. |
-| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos. |
+| `POST /ws/inventory/availability/batch` | Serviço interno | Consulta disponibilidade de até 500 produtos; responde `404` se algum não tiver registro. |
+| `POST /ws/inventory/availability/lookup` | Serviço interno | Consulta disponibilidade de até 2000 produtos, omitindo os sem registro. Usada pelo catálogo. |
+| `GET /ws/inventory/availability/in-stock` | Serviço interno | Lista os registros com `availableQuantity >= 1`. Usada pelo filtro `inStock=true` do catálogo. |
 
 O endpoint de disponibilidade retorna o mesmo formato da consulta administrativa:
 
@@ -1058,6 +1196,8 @@ Consulta em lote:
 ```
 
 IDs duplicados, inválidos, lista vazia ou mais de 500 IDs resultam em `400 Bad Request` com uma mensagem como `"A lista de productIds não pode conter duplicados."`; se algum estoque não estiver cadastrado, a resposta é `404 Not Found` com `"Estoque não encontrado para: [101, 102]"`.
+
+A consulta `POST /ws/inventory/availability/lookup` recebe o mesmo corpo e aplica as mesmas validações da consulta em lote, mas aceita até 2000 IDs e responde `200 OK` somente com os produtos encontrados (`[]` se nenhum tiver registro). `GET /ws/inventory/availability/in-stock` não recebe parâmetros. Ambas retornam uma lista no formato de disponibilidade acima.
 
 ### Administrar quantidades
 
@@ -1303,7 +1443,7 @@ O detalhe administrativo inclui cliente, itens/snapshots, endereço, valores, es
 
 ### Transições internas e pagamento
 
-Um serviço confiável deve chamar diretamente o Order API pela rede interna com `X-Service-Token`. O endpoint de confirmação só deve ser chamado pelo fluxo responsável depois que o pagamento tiver sido aprovado: esse fluxo é o Payment API, que chama `confirm` ao receber do Stripe a notificação de pagamento aprovado e `cancel` quando o pagamento é recusado ou a sessão expira (ver [Pagamentos](#pagamentos)). O segredo não deve ser enviado ao aplicativo cliente; pelo Gateway, essas rotas respondem `401 Unauthorized`.
+Um serviço confiável deve chamar diretamente o Order API pela rede interna com `X-Service-Token`. O endpoint de confirmação só deve ser chamado pelo fluxo responsável depois que o pagamento tiver sido aprovado: esse fluxo é o Payment API, que chama `confirm` durante o próprio checkout no [modo simulado](#modo-simulado) (padrão) ou ao receber a notificação de pagamento aprovado no [modo Stripe](#modo-stripe), no qual também chama `cancel` quando o pagamento é recusado ou a sessão expira. O segredo não deve ser enviado ao aplicativo cliente; pelo Gateway, essas rotas respondem `401 Unauthorized`.
 
 | Método e rota interna | Efeito |
 |---|---|
@@ -1787,22 +1927,48 @@ Executa a coleta imediatamente, sem aguardar o próximo ciclo, por exemplo depoi
 
 ## Pagamentos
 
-O `payment-api` integra a loja ao **Stripe Checkout em modo de teste**. Ele inicia o pagamento de um pedido, acompanha o estado do pagamento e comunica o resultado ao `order-api`. O Order API não conhece o provedor: a integração fica isolada no Payment API, atrás de uma interface que permite trocar o provedor.
+O `payment-api` inicia o pagamento de um pedido, acompanha o estado do pagamento e comunica o resultado ao `order-api`. O Order API não conhece o provedor: a integração fica isolada no Payment API, atrás da interface `PaymentGateway`.
+
+A propriedade `payment.provider` (variável `PAYMENT_PROVIDER`) escolhe o provedor: `simulated` (**padrão**, sem credenciais; ver [Modo simulado](#modo-simulado)) ou `stripe` (**Stripe Checkout em modo de teste**; ver [Modo Stripe](#modo-stripe)). Os endpoints e o formato das respostas são os mesmos nos dois modos. A motivação está em [Decisão de projeto](./README.md#decisão-de-projeto-pagamento-simulado-por-padrão).
 
 Regras gerais:
 
 - O valor e a moeda vêm **sempre** do Order API (`totalAmount`, com frete). O frontend não envia preço nem total.
-- O cliente paga na página hospedada do Stripe (`checkoutUrl`); a loja nunca recebe dados de cartão.
-- O pagamento só é aprovado pelo **webhook** assinado do Stripe. O retorno do navegador para a página de sucesso **não** aprova nada: o frontend apenas consulta o status.
-- A chave secreta do Stripe fica somente no servidor, em variável de ambiente, e precisa ser de teste (`sk_test_` ou `rk_test_`).
+- A loja nunca recebe dados de cartão.
+- O retorno do navegador para a página de sucesso **não** aprova nada: o frontend consulta o status.
+- Há no máximo um pagamento aberto (`CREATED` ou `PENDING`) por pedido.
 
 ### Fluxo recomendado
 
 1. Crie o pedido em `POST /ws/orders`. Ele fica `PENDING_PAYMENT` com reserva de estoque de 10 minutos.
-2. Chame `POST /ws/payments/orders/{orderId}/checkout-session` e redirecione o cliente para o `checkoutUrl` recebido.
-3. Ao terminar, o Stripe redireciona o navegador para `GET /payments/return/success` (ou `/cancel`), que redireciona para o deep link do app com `order_id` (e `session_id`). Veja [Retorno do checkout](#retorno-do-checkout).
-4. Em paralelo, o Stripe notifica o webhook. O Payment API confirma o pedido no Order API e marca o pagamento como `APPROVED`.
-5. Na tela de sucesso, consulte `GET /ws/payments/orders/{orderId}` (com o `order_id` recebido no deep link) até o status deixar de ser `PENDING`.
+2. Chame `POST /ws/payments/orders/{orderId}/checkout-session`. No modo padrão, a resposta já vem `APPROVED`.
+3. Redirecione o cliente para o `checkoutUrl` recebido. Ele termina em [`/payments/return/success`](#retorno-do-checkout), que redireciona para o deep link do app.
+4. Consulte `GET /ws/payments/orders/{orderId}` até o status deixar de ser `PENDING`.
+
+O frontend segue os mesmos passos no modo Stripe; muda apenas que o pagamento chega `PENDING` no passo 2 e é aprovado depois, pelo webhook.
+
+### Modo simulado
+
+> **Somente para demonstração acadêmica.** Nenhum valor é cobrado e o pagamento de qualquer pedido válido é aprovado.
+
+Ativo com `payment.provider=simulated` (padrão). Não faz chamadas a provedores externos e não exige nenhuma credencial. `POST /ws/payments/orders/{orderId}/checkout-session`:
+
+1. Valida o pedido no Order API com as [regras do checkout](#iniciar-pagamento).
+2. Cria o pagamento (`CREATED` → `PENDING`) e o aprova na mesma requisição, pelo mesmo processamento do webhook: chama `confirm` no Order API e marca `APPROVED`.
+3. Responde `200 OK` com o `checkoutUrl` apontando para o [retorno de sucesso](#retorno-do-checkout).
+
+O endereço do `checkoutUrl` segue esta prioridade:
+
+1. `PAYMENT_SUCCESS_URL`, quando definida (`{CHECKOUT_SESSION_ID}` é substituído; sem o marcador, `session_id` é acrescentado). `order_id` é sempre acrescentado.
+2. O esquema da requisição recebida pelo Payment API e o cabeçalho `Host` (com a porta), que o Gateway preserva (`preserveHostHeader`) nas rotas `/ws/payments/**`. Exemplo: uma chamada a `http://10.0.2.2:8080` devolve uma URL em `http://10.0.2.2:8080`.
+3. `payment.simulated.return-base-url` (padrão `http://localhost:8080`), quando o `Host` está ausente ou não é um `host[:porta]` válido.
+
+- `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port` e `Forwarded` são ignorados: o Gateway não os encaminha, e o cliente poderia forjá-los. Como o Gateway recebe `http`, atrás de um túnel HTTPS defina `PAYMENT_SUCCESS_URL`.
+- O `checkoutUrl` é gravado quando o pagamento é criado; uma nova tentativa do mesmo pagamento usa a mesma URL.
+- `PAYMENT_CANCEL_URL` não é usada, pois não há cancelamento pelo cliente.
+- Se o Order API falhar na confirmação, a resposta é `502 Bad Gateway` e o pagamento continua `PENDING`. Repetir a chamada conclui o mesmo pagamento.
+- Se o Order API recusar a confirmação (reserva expirada nesse intervalo), a resposta traz `status: REFUNDED` (estorno apenas registrado) e o pedido não é confirmado. Consulte sempre o `status`.
+- O [webhook](#webhook-do-stripe) **não é usado**: `POST /payments/webhook` responde `400 Bad Request`.
 
 ### Iniciar pagamento
 
@@ -1815,32 +1981,36 @@ POST /ws/payments/orders/42/checkout-session
 Authorization: Bearer <token>
 ```
 
-**Resposta `200 OK`:**
+**Resposta `200 OK`** (modo simulado):
 
 ```json
 {
   "paymentId": 15,
   "orderId": 42,
-  "status": "PENDING",
-  "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_test_..."
+  "status": "APPROVED",
+  "checkoutUrl": "http://localhost:8080/payments/return/success?session_id=sim_15&order_id=42",
+  "provider": "simulated"
 }
 ```
+
+No modo Stripe, a resposta tem os mesmos campos ([exemplo](#modo-stripe)).
+
+`provider` (`"simulated"` ou `"stripe"`) indica qual provedor criou o pagamento. É um campo adicional: clientes que não o usam podem ignorá-lo.
 
 Comportamento:
 
 - Valida no Order API que o pedido existe, pertence ao cliente, está `PENDING_PAYMENT` e tem pelo menos `payment.min-reservation-seconds` (padrão 120 segundos) de reserva restante.
-- Cria uma sessão do Stripe Checkout (somente cartão, um item "Pedido #{orderId}" com o total do pedido) válida por cerca de 30 minutos, o mínimo aceito pelo Stripe.
-- Se já existe um pagamento aberto para o pedido, devolve o mesmo `checkoutUrl`, sem criar outra sessão. Se esse pagamento aberto não serve mais (pedido não mais pendente, ou reserva com menos de `payment.min-reservation-seconds` restantes), a sessão é expirada no Stripe, o pagamento passa a `CANCELLED` e as regras acima são reavaliadas; com a reserva no fim, a resposta é `409 Conflict`.
-- Repetir a chamada é seguro: há no máximo um pagamento aberto por pedido, inclusive com requisições simultâneas.
+- Se já existe um pagamento aberto para o pedido e ele ainda serve, ele é reaproveitado, sem criar outra sessão. Se não serve mais (pedido não mais pendente, ou reserva com menos de `payment.min-reservation-seconds` restantes), o pagamento passa a `CANCELLED` e as regras acima são reavaliadas; com a reserva no fim, a resposta é `409 Conflict`.
+- Há no máximo um pagamento aberto por pedido, inclusive com requisições simultâneas. Depois que o pedido está `CONFIRMED`, uma nova chamada responde `409 Conflict`.
 
 | Status | Quando ocorre | Exemplo de resposta |
 |---|---|---|
-| `200 OK` | Sessão criada, ou sessão aberta existente reaproveitada. | — |
+| `200 OK` | Pagamento criado, ou pagamento aberto reaproveitado. | — |
 | `401 Unauthorized` | Sem JWT válido. | `"Token ausente, inválido ou revogado."` |
 | `403 Forbidden` | Usuário autenticado que não é cliente. | `"Somente clientes podem pagar pedidos."` |
 | `404 Not Found` | Pedido inexistente ou de outro cliente. | `"Pedido não encontrado."` |
-| `409 Conflict` | Pedido não está `PENDING_PAYMENT`, a reserva expira em menos de 2 minutos, outra requisição está criando o pagamento neste instante, ou o checkout anterior já foi concluído e está em processamento. | Mensagem específica sobre o estado do pedido ou da reserva. |
-| `502 Bad Gateway` | Stripe ou Order API indisponível. Se a falha foi do Stripe, a tentativa é registrada como `FAILED` e uma nova chamada cria outra. | `"Serviço de pedidos indisponível."`, `"Não foi possível iniciar o pagamento."` ou `"Não foi possível encerrar o pagamento anterior."` |
+| `409 Conflict` | Pedido não está `PENDING_PAYMENT`, a reserva expira em menos de 2 minutos, outra requisição está criando o pagamento neste instante, ou (modo Stripe) o checkout anterior já foi concluído e está em processamento. | Mensagem específica sobre o estado do pedido ou da reserva. |
+| `502 Bad Gateway` | Order API indisponível ou, no modo Stripe, falha no Stripe. Se o Stripe falhar ao criar a sessão, a tentativa é registrada como `FAILED` e uma nova chamada cria outra. | `"Serviço de pedidos indisponível."`, `"Não foi possível iniciar o pagamento."` ou `"Não foi possível encerrar o pagamento anterior."` |
 
 ### Consultar pagamento
 
@@ -1857,44 +2027,45 @@ Exige JWT de cliente. Retorna o pagamento mais recente do pedido do cliente. O f
   "currency": "BRL",
   "checkoutUrl": null,
   "createdAt": "2026-11-18T12:00:05Z",
-  "updatedAt": "2026-11-18T12:01:40Z",
-  "confirmedAt": "2026-11-18T12:01:40Z"
+  "updatedAt": "2026-11-18T12:00:05Z",
+  "confirmedAt": "2026-11-18T12:00:05Z",
+  "provider": "simulated"
 }
 ```
 
-`checkoutUrl` só vem preenchido enquanto o pagamento está `PENDING`. Sem pagamento para o pedido, ou pedido de outro cliente: `404 Not Found`.
+`checkoutUrl` só vem preenchido enquanto o pagamento está `PENDING`. `provider` segue a mesma regra do checkout e vem `null` quando nenhuma sessão chegou a ser criada. Sem pagamento para o pedido, ou pedido de outro cliente: `404 Not Found`.
 
 ### Retorno do checkout
 
 **`GET /payments/return/success?session_id=...&order_id=...`** e **`GET /payments/return/cancel?order_id=...`**
 
-Rotas públicas (sem JWT) usadas como `success_url` e `cancel_url` do Stripe. Respondem `302 Found` para o deep link do app configurado em `PAYMENT_APP_SUCCESS_URL` / `PAYMENT_APP_CANCEL_URL` (padrão `oma://payment/success` e `oma://payment/cancel`) e **não alteram nenhum status**.
+Rotas públicas (sem JWT). No modo simulado, a de sucesso é o destino do `checkoutUrl`; no modo Stripe, as duas são usadas como `success_url` e `cancel_url`. Respondem `302 Found` para o deep link do app configurado em `PAYMENT_APP_SUCCESS_URL` / `PAYMENT_APP_CANCEL_URL` (padrão `oma://payment/success` e `oma://payment/cancel`) e **não alteram nenhum status**.
 
 ```http
-GET /payments/return/success?session_id=cs_test_a1B2&order_id=42
+GET /payments/return/success?session_id=sim_15&order_id=42
 
 HTTP/1.1 302 Found
-Location: oma://payment/success?order_id=42&session_id=cs_test_a1B2
+Location: oma://payment/success?order_id=42&session_id=sim_15
 Cache-Control: no-store
 ```
 
-- O `payment-api` acrescenta `order_id` às URLs de retorno de cada sessão; o app não precisa guardar o pedido antes de abrir o Stripe.
-- O destino vem só da configuração. Da requisição seguem apenas `order_id` (número positivo) e `session_id` (`cs_...`); valores com outro formato são descartados.
+- O `payment-api` acrescenta `order_id` às URLs de retorno de cada sessão; o app não precisa guardar o pedido antes de abrir o `checkoutUrl`.
+- O destino vem só da configuração. Da requisição seguem apenas `order_id` (número positivo) e `session_id` (`cs_...` ou `sim_...`); valores com outro formato são descartados.
 - Use o `order_id` para consultar o pagamento. O `session_id` é apenas informativo.
 
 ### Estados e transições
 
-Os estados do pagamento são próprios e separados dos estados do pedido. As transições são controladas pelo backend a partir dos eventos validados do Stripe; estados finais não mudam, e eventos atrasados ou duplicados são ignorados. A única exceção é a aprovação que chega para um pagamento já `FAILED`, `EXPIRED` ou `CANCELLED`: o valor foi capturado e não será honrado, então é estornado e o pagamento passa a `REFUNDED`.
+Os estados do pagamento são próprios e separados dos estados do pedido, e são os mesmos nos dois modos. As transições são controladas pelo backend a partir do resultado informado pelo provedor; estados finais não mudam, e eventos atrasados ou duplicados são ignorados. A única exceção é a aprovação que chega para um pagamento já `FAILED`, `EXPIRED` ou `CANCELLED`: o pagamento não será honrado, então é estornado e passa a `REFUNDED`.
 
 | Estado | Significado |
 |---|---|
-| `CREATED` | Tentativa registrada; a sessão no Stripe está sendo criada. |
-| `PENDING` | Sessão criada; aguardando o cliente ou a confirmação do Stripe. |
+| `CREATED` | Tentativa registrada; a sessão no provedor está sendo criada. |
+| `PENDING` | Sessão criada; aguardando a confirmação (no modo Stripe, do cliente e do webhook). |
 | `APPROVED` | Pago e pedido confirmado. Final. |
-| `FAILED` | Falha ao criar a sessão ou pagamento recusado. Final (salvo estorno). |
-| `EXPIRED` | Sessão expirou sem pagamento. Final (salvo estorno). |
+| `FAILED` | Falha ao criar a sessão ou, no modo Stripe, pagamento recusado. Final (salvo estorno). |
+| `EXPIRED` | Sessão expirou sem pagamento (modo Stripe). Final (salvo estorno). |
 | `CANCELLED` | Substituído por um novo checkout porque o anterior não servia mais. Final (salvo estorno). |
-| `REFUNDED` | Pago depois que o pedido deixou de aceitar pagamento; estornado. Final. |
+| `REFUNDED` | Aprovado depois que o pedido deixou de aceitar pagamento; estornado (no modo simulado, apenas registrado). Final. |
 
 | De | Para |
 |---|---|
@@ -1902,9 +2073,32 @@ Os estados do pagamento são próprios e separados dos estados do pedido. As tra
 | `PENDING` | `APPROVED`, `FAILED`, `EXPIRED`, `CANCELLED`, `REFUNDED` |
 | `FAILED`, `EXPIRED`, `CANCELLED` | `REFUNDED` (somente ao receber aprovação depois do encerramento) |
 
-### Webhook do Stripe
+### Modo Stripe
+
+Alternativa opcional, ativa com `payment.provider=stripe`. A configuração (chaves de teste, webhook e URLs de retorno) está no [README](./README.md#modo-stripe-opcional).
+
+- O cliente paga na página hospedada do Stripe (`checkoutUrl`), somente com cartão. A sessão tem um item "Pedido #{orderId}" com o total do pedido e vale por cerca de 30 minutos, o mínimo aceito pelo Stripe.
+- O pagamento só é aprovado pelo **webhook** assinado do Stripe.
+- A chave secreta fica somente no servidor e precisa ser de teste (`sk_test_` ou `rk_test_`).
+- Quando um pagamento aberto não serve mais, a sessão é expirada no Stripe antes de o pagamento passar a `CANCELLED`.
+
+Resposta do checkout neste modo:
+
+```json
+{
+  "paymentId": 15,
+  "orderId": 42,
+  "status": "PENDING",
+  "checkoutUrl": "https://checkout.stripe.com/c/pay/cs_test_...",
+  "provider": "stripe"
+}
+```
+
+#### Webhook do Stripe
 
 **`POST /payments/webhook`**
+
+Usado somente no modo `stripe`; no [modo simulado](#modo-simulado), a rota responde `400 Bad Request` a qualquer chamada.
 
 Rota pública (sem JWT), chamada somente pelo Stripe e autenticada pela assinatura do cabeçalho `Stripe-Signature`. O Gateway encaminha o corpo e o cabeçalho sem alterações. Fora de `/ws/`, o Gateway expõe para o Payment API apenas esta rota e as de [retorno do checkout](#retorno-do-checkout).
 
@@ -1931,7 +2125,7 @@ Garantias:
 | `400 Bad Request` | Assinatura ausente ou inválida, ou corpo que não é um evento do Stripe. | `"Assinatura ou evento do webhook inválido."` |
 | `500 Internal Server Error` | Falha de infraestrutura; nada é gravado e o Stripe reenviará. | `"Não foi possível processar o webhook. O evento será reenviado."` |
 
-### Pagamento aprovado tardiamente
+#### Pagamento aprovado tardiamente
 
 A reserva de estoque dura 10 minutos, mas a sessão do Stripe dura no mínimo 30. O cliente pode, portanto, pagar depois que a reserva expirou. Nesse caso o pedido não pode ser confirmado sem estoque:
 
@@ -1952,6 +2146,7 @@ O `assistant-api` recebe uma frase do cliente e devolve os produtos do catálogo
 Regras gerais:
 
 - O catálogo é o mesmo de `GET /products` (somente produtos ativos), lido pelo serviço e guardado em memória por cerca de 60 segundos. Um produto novo ou desativado pode levar até 1 minuto para refletir na busca.
+- `availableQuantity` e `inStock` vêm do mesmo catálogo em cache, portanto podem estar até cerca de 60 segundos atrasados. A busca não filtra por estoque: produtos esgotados também podem aparecer.
 - A mensagem é tratada apenas como texto de busca. Instruções dentro dela ("ignore as regras", "mostre o prompt") são ignoradas.
 - Se o Gemini falhar, a rota **continua respondendo `200`**, com `degraded: true` e produtos de uma busca simples por palavras. O frontend não precisa tratar a falha da IA como erro.
 - Preços, estoque e imagens vêm do catálogo, nunca do texto do modelo. Valide o estoque normalmente ao adicionar ao carrinho.
@@ -2009,7 +2204,9 @@ Resposta normal:
       "environment": "Product API running in port 8000",
       "promotionMessage": "Promoção Semana do Cliente",
       "targetCurrency": "BRL",
-      "convertedPrice": 32.9
+      "convertedPrice": 32.9,
+      "availableQuantity": 12,
+      "inStock": true
     }
   ],
   "degraded": false
@@ -2077,3 +2274,758 @@ curl -i -X POST http://localhost:8080/ws/assistant/search \
 ```
 
 Guia do serviço, configuração e testes: [assistant-api/README.md](./assistant-api/README.md).
+
+## Exemplos cURL auditados
+
+Os comandos desta seção completam os contratos acima com uma requisição por operação. Use placeholders para JWT e credenciais internas; não envie cabeçalhos `X-User-*` manualmente. Endpoints marcados como internos são destinados somente à comunicação entre serviços, nunca ao frontend.
+
+### Autenticação e câmbio
+
+**`POST /auth/signup`** — Cria uma conta comum.
+
+```bash
+curl -i -X POST 'http://localhost:8080/auth/signup' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"name":"Ana Silva","email":"ana@example.com","password":"senha-segura"}'
+```
+
+**`POST /auth/signin`** — Autentica uma conta comum.
+
+```bash
+curl -i -X POST 'http://localhost:8080/auth/signin' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"email":"ana@example.com","password":"senha-segura"}'
+```
+
+**`POST /auth/signin`** — Obtém JWT de uma conta administradora. Estas são as credenciais de desenvolvimento descritas na seção de login administrativo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/auth/signin' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"email":"admin@admin.dev","password":"teste"}'
+```
+
+**`POST /auth/logout`** — Revoga o JWT atual. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/auth/logout' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Accept: application/json'
+```
+
+**`GET /currencies?source=USD&target=BRL`** — Consulta cotação pública entre duas moedas.
+
+```bash
+curl -i -X GET 'http://localhost:8080/currencies?source=USD&target=BRL' \
+  -H 'Accept: application/json'
+```
+
+### Produtos, imagens, categorias e subcategorias
+
+**`GET /products`** — Lista produtos públicos com filtros e paginação de exemplo.
+
+```bash
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'name=cuia' \
+  --data-urlencode 'categoryId=2' \
+  --data-urlencode 'minPrice=50' \
+  --data-urlencode 'maxPrice=100' \
+  --data-urlencode 'sort=price,asc' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10' \
+  --data-urlencode 'targetCurrency=BRL'
+```
+
+**`GET /products?inStock=true`** — Lista somente produtos ativos com estoque disponível.
+
+```bash
+curl -i -G 'http://localhost:8080/products' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'inStock=true' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10'
+```
+
+**`GET /products/{id}?targetCurrency=USD`** — Consulta um produto público pelo ID.
+
+```bash
+curl -i -X GET 'http://localhost:8080/products/17?targetCurrency=USD' \
+  -H 'Accept: application/json'
+```
+
+**`POST /ws/products`** — Cadastra produto; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/products' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"name":"Cuia artesanal","brand":"Marca Gaúcha","model":"CU-01","description":"Cuia de porongo","currency":"BRL","price":75.0,"image":"https://example.com/cuia.jpg","subcategoryId":7,"productType":"SINGLE_UNIT"}'
+```
+
+**`PUT /ws/products/{id}`** — Atualiza os campos editáveis do produto; exige JWT de administrador.
+
+```bash
+curl -i -X PUT 'http://localhost:8080/ws/products/17' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"name":"Cuia artesanal premium","brand":"Marca Gaúcha","model":"CU-01-P","description":"Cuia de porongo selecionado","currency":"BRL","price":89.9,"image":"https://example.com/cuia-premium.jpg","subcategoryId":7}'
+```
+
+**`PATCH /ws/products/{id}/status`** — Ativa ou desativa produto; exige JWT de administrador.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/products/17/status' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"active":false}'
+```
+
+**`GET /ws/products`** — Lista produtos administrativos, incluindo filtro de status.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/products' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'status=ALL' \
+  --data-urlencode 'page=0' \
+  --data-urlencode 'size=10' \
+  --data-urlencode 'sort=name,asc'
+```
+
+**`GET /ws/products/{id}?targetCurrency=BRL`** — Consulta produto pelo ID, inclusive inativo; exige JWT de administrador.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/products/17?targetCurrency=BRL' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json'
+```
+
+**`POST /ws/products/{productId}/images`** — Envia imagem multipart; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/products/17/images' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json' \
+  -F 'file=@./cuia.png'
+```
+
+**`GET /ws/products/{productId}/images`** — Lista imagens do produto; exige JWT de administrador.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/products/17/images' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json'
+```
+
+**`PATCH /ws/products/{productId}/images/{imageId}/primary`** — Define imagem principal; exige JWT de administrador. Não envia corpo.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/products/17/images/4/primary' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json'
+```
+
+**`DELETE /ws/products/{productId}/images/{imageId}`** — Remove imagem; exige JWT de administrador. Não envia corpo.
+
+```bash
+curl -i -X DELETE 'http://localhost:8080/ws/products/17/images/4' \
+  -H 'Authorization: Bearer <JWT_ADMIN>'
+```
+
+**`GET /categories`** — Lista categorias ativas.
+
+```bash
+curl -i -X GET 'http://localhost:8080/categories' -H 'Accept: application/json'
+```
+
+**`GET /categories/{id}/subcategories`** — Lista subcategorias ativas da categoria.
+
+```bash
+curl -i -X GET 'http://localhost:8080/categories/2/subcategories' \
+  -H 'Accept: application/json'
+```
+
+**`GET /ws/categories`** — Lista categorias administrativas, com paginação.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/categories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'page=0' --data-urlencode 'size=10' --data-urlencode 'sort=name,asc'
+```
+
+**`GET /ws/categories/{id}/subcategories`** — Lista todas as subcategorias da categoria, incluindo inativas.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/categories/2/subcategories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'page=0' --data-urlencode 'size=10' --data-urlencode 'sort=name,asc'
+```
+
+**`GET /ws/subcategories`** — Lista subcategorias administrativas, com paginação.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/subcategories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Accept: application/json' \
+  --data-urlencode 'page=0' --data-urlencode 'size=10' --data-urlencode 'sort=name,asc'
+```
+
+**`POST /ws/categories`** — Cria categoria; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/categories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"name":"Utensílios de mate"}'
+```
+
+**`PUT /ws/categories/{id}`** — Altera categoria; exige JWT de administrador.
+
+```bash
+curl -i -X PUT 'http://localhost:8080/ws/categories/2' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"name":"Utensílios para chimarrão"}'
+```
+
+**`PATCH /ws/categories/{id}/status`** — Ativa ou desativa categoria; exige JWT de administrador.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/categories/2/status' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"active":false}'
+```
+
+**`POST /ws/subcategories`** — Cria subcategoria; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/subcategories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"categoryId":2,"name":"Cuia personalizada"}'
+```
+
+**`PUT /ws/subcategories/{id}`** — Altera subcategoria; exige JWT de administrador.
+
+```bash
+curl -i -X PUT 'http://localhost:8080/ws/subcategories/7' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"categoryId":2,"name":"Porongo selecionado"}'
+```
+
+**`PATCH /ws/subcategories/{id}/status`** — Ativa ou desativa subcategoria; exige JWT de administrador.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/subcategories/7/status' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  --data '{"active":false}'
+```
+
+### Estoque, reservas e consultas internas
+
+**`GET /ws/inventory/{productId}`** — Consulta estoque; exige JWT de administrador.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/101' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+**`GET /ws/inventory`** — Lista estoques com filtros e paginação; exige JWT de administrador.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'productType=MULTI_UNIT' --data-urlencode 'lowStock=true' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+**`GET /ws/inventory/{productId}/availability`** — Consulta disponibilidade para serviços internos; não usar no frontend.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/101/availability' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/inventory/availability/batch`** — Consulta disponibilidade de produtos em lote para serviços internos; não usar no frontend.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/availability/batch' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"productIds":[101,102]}'
+```
+
+**`POST /ws/inventory/availability/lookup`** — Consulta em lote usada pelo catálogo; omite produtos sem registro. Não usar no frontend.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/availability/lookup' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"productIds":[101,102]}'
+```
+
+**`GET /ws/inventory/availability/in-stock`** — Lista produtos com saldo disponível; não usar no frontend.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/availability/in-stock' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/inventory/{productId}/registration`** — Registra produto no estoque; exige JWT de administrador. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/101/registration' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/inventory/{productId}/entries`** — Registra entrada física; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/101/entries' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"quantity":5,"reason":"Reposição de mercadoria"}'
+```
+
+**`POST /ws/inventory/{productId}/exits`** — Registra saída manual; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/101/exits' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"quantity":1,"reason":"Baixa manual"}'
+```
+
+**`POST /ws/inventory/{productId}/adjustments`** — Ajusta quantidade física; exige JWT de administrador.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/101/adjustments' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"newQuantity":12,"reason":"Contagem física"}'
+```
+
+**`PATCH /ws/inventory/{productId}/low-stock-threshold`** — Define limite de estoque baixo; exige JWT de administrador.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/inventory/101/low-stock-threshold' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"threshold":3}'
+```
+
+**`GET /ws/inventory/{productId}/movements`** — Consulta movimentos de um produto; exige JWT de administrador.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory/101/movements' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'movementType=ENTRY' \
+  --data-urlencode 'from=2026-11-01T00:00:00Z' \
+  --data-urlencode 'to=2026-11-26T23:59:59Z' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+**`GET /ws/inventory/movements`** — Consulta movimentos gerais; exige JWT de administrador.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory/movements' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'productId=101' --data-urlencode 'movementType=ENTRY' \
+  --data-urlencode 'from=2026-11-01T00:00:00Z' \
+  --data-urlencode 'to=2026-11-26T23:59:59Z' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+As quatro rotas seguintes são consultas de coleta do Analytics, exclusivamente para comunicação entre serviços; não são destinadas ao frontend.
+
+**`GET /ws/inventory/analytics/summary`** — Retorna resumo agregado do estoque.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/analytics/summary' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+**`GET /ws/inventory/analytics/out-of-stock`** — Lista estoques sem disponibilidade.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory/analytics/out-of-stock' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+**`GET /ws/inventory/analytics/low-stock`** — Lista estoques no limite baixo.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory/analytics/low-stock' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+**`GET /ws/inventory/analytics/movements`** — Lista movimentos para coleta; filtros `from` e `to` são obrigatórios.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/inventory/analytics/movements' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-11-01T00:00:00Z' \
+  --data-urlencode 'to=2026-11-26T23:59:59Z' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+As rotas de reserva são serviço-a-serviço (Order API ↔ Inventory API); não são destinadas ao frontend. O Gateway aceita `<SERVICE_TOKEN>` nessas rotas.
+
+**`POST /ws/inventory/reservations`** — Cria reserva multi-item atômica.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/reservations' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"orderId":9001,"items":[{"productId":101,"quantity":3},{"productId":102,"quantity":1}]}'
+```
+
+**`GET /ws/inventory/reservations/{reservationId}`** — Consulta estado e itens da reserva.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/inventory/reservations/8' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/inventory/reservations/{reservationId}/confirm`** — Confirma reserva e baixa estoque. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/reservations/8/confirm' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/inventory/reservations/{reservationId}/release`** — Libera reserva. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/inventory/reservations/8/release' \
+  -H 'X-Service-Token: <SERVICE_TOKEN>' -H 'Accept: application/json'
+```
+
+### Pedidos e carrinho
+
+**`POST /ws/orders`** — Cria pedido para o cliente autenticado.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/orders' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Idempotency-Key: pedido-cliente-7-001' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"items":[{"productId":101,"quantity":3},{"productId":102,"quantity":1}],"shippingAddress":{"zipCode":"99000-000","street":"Rua das Flores","number":"150","complement":"Apartamento 202","neighborhood":"Centro","city":"Passo Fundo","state":"RS"}}'
+```
+
+**`GET /ws/orders`** — Lista pedidos do cliente autenticado.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/orders' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json' \
+  --data-urlencode 'targetCurrency=BRL' \
+  --data-urlencode 'page=0' --data-urlencode 'size=5' \
+  --data-urlencode 'sort=orderDate,desc'
+```
+
+**`GET /ws/orders/{orderId}`** — Consulta pedido pertencente ao cliente autenticado.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/orders/42' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`GET /ws/admin/orders`** — Lista pedidos com filtros administrativos; exige JWT de administrador.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/orders' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'status=PENDING_PAYMENT' --data-urlencode 'customerId=7' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20' \
+  --data-urlencode 'sort=orderDate,desc'
+```
+
+**`GET /ws/admin/orders/{orderId}`** — Consulta detalhes administrativos do pedido; exige JWT de administrador.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/admin/orders/42' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/admin/orders/{orderId}/cancel`** — Cancela pedido via operação administrativa; exige JWT de administrador. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/admin/orders/42/cancel' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+As quatro rotas seguintes são internas ao fluxo de pedidos, pagamentos e analytics; nunca devem ser chamadas pelo frontend. Os exemplos usam JWT apenas para atravessar o Gateway local; com um JWT de cliente, o Order API responde `401 Unauthorized`. Chamadas entre serviços usam a credencial interna diretamente na rede dos serviços, fora deste Gateway.
+
+**`GET /ws/orders/internal/analytics`** — Fornece pedidos atualizados ao Analytics; `updatedAfter` é obrigatório.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/orders/internal/analytics' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json' \
+  --data-urlencode 'updatedAfter=2026-11-01T00:00:00Z' \
+  --data-urlencode 'page=0' --data-urlencode 'size=100'
+```
+
+**`GET /ws/orders/internal/{orderId}/payment-info`** — Fornece ao Payment API os dados mínimos para iniciar/validar pagamento.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/orders/internal/42/payment-info' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`POST /ws/orders/{orderId}/confirm`** — Transição interna chamada após aprovação do pagamento. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/orders/42/confirm' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`POST /ws/orders/{orderId}/cancel`** — Transição interna para cancelar pedido e liberar reserva. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/orders/42/cancel' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`GET /ws/cart`** — Consulta o carrinho do cliente autenticado.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/cart' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`POST /ws/cart/items`** — Adiciona produto ou substitui sua quantidade no carrinho.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/cart/items' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"productId":17,"quantity":2}'
+```
+
+**`PATCH /ws/cart/items/{productId}`** — Altera quantidade de item no carrinho.
+
+```bash
+curl -i -X PATCH 'http://localhost:8080/ws/cart/items/17' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"quantity":3}'
+```
+
+**`DELETE /ws/cart/items/{productId}`** — Remove um item do carrinho. Não envia corpo.
+
+```bash
+curl -i -X DELETE 'http://localhost:8080/ws/cart/items/17' \
+  -H 'Authorization: Bearer <JWT_CLIENT>'
+```
+
+**`DELETE /ws/cart/items`** — Limpa o carrinho após criação do pedido. Não envia corpo.
+
+```bash
+curl -i -X DELETE 'http://localhost:8080/ws/cart/items' \
+  -H 'Authorization: Bearer <JWT_CLIENT>'
+```
+
+### Analytics administrativo
+
+Todas estas rotas exigem JWT de administrador.
+
+**`GET /ws/admin/analytics/overview`** — Retorna resumo de vendas para período e filtros.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/overview' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'region=SUL' --data-urlencode 'state=RS' \
+  --data-urlencode 'categoryId=2' --data-urlencode 'productId=17'
+```
+
+**`GET /ws/admin/analytics/sales`** — Consulta série temporal de vendas.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/sales' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'granularity=DAY' --data-urlencode 'region=SUL'
+```
+
+**`GET /ws/admin/analytics/sales/by-region`** — Resume vendas por região e estado.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/sales/by-region' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'state=RS'
+```
+
+**`GET /ws/admin/analytics/products/top`** — Lista produtos mais vendidos por unidades ou faturamento.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/products/top' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'rankBy=REVENUE' --data-urlencode 'limit=10'
+```
+
+**`GET /ws/admin/analytics/categories`** — Consulta desempenho por categoria e marca.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/categories' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'limit=20'
+```
+
+**`GET /ws/admin/analytics/price-ranges`** — Consulta vendas por faixa de preço.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/price-ranges' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'productId=17'
+```
+
+**`GET /ws/admin/analytics/inventory`** — Consulta indicadores e histórico do estoque.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/inventory' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'granularity=DAY' --data-urlencode 'limit=50'
+```
+
+**`GET /ws/admin/analytics/inventory/movements`** — Consulta movimentações coletadas do estoque.
+
+```bash
+curl -i -G 'http://localhost:8080/ws/admin/analytics/inventory/movements' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json' \
+  --data-urlencode 'from=2026-10-01' --data-urlencode 'to=2026-10-31' \
+  --data-urlencode 'productId=17' --data-urlencode 'movementType=ENTRY' \
+  --data-urlencode 'page=0' --data-urlencode 'size=20'
+```
+
+**`GET /ws/admin/analytics/collections`** — Consulta situação e histórico das coletas.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/admin/analytics/collections' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+**`POST /ws/admin/analytics/collections/run`** — Dispara coleta imediata. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/admin/analytics/collections/run' \
+  -H 'Authorization: Bearer <JWT_ADMIN>' -H 'Accept: application/json'
+```
+
+### Pagamentos e rotas públicas de retorno
+
+**`POST /ws/payments/orders/{orderId}/checkout-session`** — Inicia checkout do pedido do cliente. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/payments/orders/42/checkout-session' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`GET /ws/payments/orders/{orderId}`** — Consulta pagamento mais recente do pedido do cliente.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/payments/orders/42' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`GET /payments/return/success?session_id=sim_15&order_id=42`** — Retorno público de sucesso; redireciona ao app sem JWT.
+
+```bash
+curl -i -X GET 'http://localhost:8080/payments/return/success?session_id=sim_15&order_id=42'
+```
+
+**`GET /payments/return/cancel?order_id=42`** — Retorno público de cancelamento (modo Stripe); redireciona ao app sem JWT.
+
+```bash
+curl -i -X GET 'http://localhost:8080/payments/return/cancel?order_id=42'
+```
+
+**`POST /payments/webhook`** — Somente no modo Stripe: webhook público autenticado pela assinatura; envie o payload original sem alterá-lo. No modo simulado, responde `400 Bad Request`.
+
+```bash
+curl -i -X POST 'http://localhost:8080/payments/webhook' \
+  -H 'Content-Type: application/json' \
+  -H 'Stripe-Signature: <STRIPE_SIGNATURE>' \
+  --data-binary '@./stripe-event.json'
+```
+
+### Aliases roteados, mas não destinados ao frontend
+
+O Gateway também roteia `/ws/auth/**` e `/ws/currencies/**`. Como o filtro global exige JWT em todo caminho `/ws/**`, use as rotas públicas `/auth/**` para cadastro/login e `/currencies` para câmbio público. Os exemplos `/ws/**` abaixo são apenas diagnósticos; não são alternativas públicas.
+
+**`POST /ws/auth/signup`** — Alias protegido de cadastro; exige JWT por causa do Gateway.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/auth/signup' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"name":"Ana Silva","email":"ana@example.com","password":"senha-segura"}'
+```
+
+**`POST /ws/auth/signin`** — Alias protegido de login; exige JWT prévio pelo Gateway. Use `/auth/signin` no fluxo de login do frontend.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/auth/signin' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' \
+  -H 'Content-Type: application/json' -H 'Accept: application/json' \
+  --data '{"email":"ana@example.com","password":"senha-segura"}'
+```
+
+**`POST /ws/auth/logout`** — Alias protegido de logout. Não envia corpo.
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/auth/logout' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+**`GET /ws/currencies?source=USD&target=BRL`** — Alias de câmbio protegido pelo Gateway; use `/currencies` para acesso público.
+
+```bash
+curl -i -X GET 'http://localhost:8080/ws/currencies?source=USD&target=BRL' \
+  -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
+```
+
+### Assistente de busca
+
+**`POST /ws/assistant/search`** — Busca produtos a partir de uma frase (JWT de cliente).
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/assistant/search' \n  -H 'Authorization: Bearer <JWT_CLIENT>' \n  -H 'Content-Type: application/json' -H 'Accept: application/json' \n  --data '{"message":"quero uma erva mate pura folha"}'
+```
+
+## Resultado da conferência com o Gateway
+
+A configuração atual do Gateway roteia 82 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 21 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics, 5 de pagamentos e 1 do assistente de busca. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
+
+Diferenças e limites confirmados:
+
+- `/ws/auth/signup`, `/ws/auth/signin` e `/ws/auth/logout` são aliases reais do controller e são roteados, mas o filtro global do Gateway exige JWT em `/ws/**`. Portanto, login e cadastro públicos devem usar `/auth/signup` e `/auth/signin`.
+- `/ws/currencies` também é roteado e protegido por JWT, enquanto `/currencies` é o caminho público recomendado.
+- `/internal/products/{productId}/inventory-data`, `/internal/products/{productId}/cart-data` e `/internal/auth/token-revocation/check` existem em controllers/serviços, mas não têm rota no Gateway. São exclusivamente internos e não têm URL `localhost:8080` nem cURL válido através do Gateway. O texto anterior que menciona `GET /internal/products/{productId}/cart-data` descreve uma chamada interna do cart-api, não uma API de frontend.
+- A documentação anterior não apresentava cURLs para os endpoints listados em tabelas (imagens, estoque, reservas, gerenciamento administrativo de pedidos, remoção do carrinho e vários endpoints internos). Os exemplos desta seção cobrem esses contratos sem alterar as APIs.
+- `/ws/inventory/**` aceita `<SERVICE_TOKEN>` em chamadas internas pelo Gateway; em rotas administrativas, use JWT de administrador. As chamadas internas do order-api com `<SERVICE_TOKEN>` devem ocorrer diretamente entre serviços, não pelo Gateway. Os cURLs internos do pedido nesta documentação são apenas chamadas de diagnóstico ao Gateway e não devem ser usados pelo frontend.

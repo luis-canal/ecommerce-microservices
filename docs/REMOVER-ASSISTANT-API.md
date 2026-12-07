@@ -35,6 +35,8 @@ git log --oneline --grep="assistant" --grep="assistente" -i   # encontre os quat
 git revert <docs> <build-docker> <gateway> <assistant-api>
 ```
 
+Depois dos quatro commits, o merge da `main` alterou arquivos do assistente (campos de estoque) e a documentação. Por isso o `git revert` pode apontar conflitos. Para o `assistant-api/`, apague a pasta (`git rm -r assistant-api`). Para `README.md` e `API.md`, remova somente os trechos do assistente.
+
 Depois, atualize o ambiente:
 
 ```bash

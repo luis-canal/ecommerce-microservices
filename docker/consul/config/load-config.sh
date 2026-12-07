@@ -90,6 +90,22 @@ put "config/product-api/resilience4j.circuitbreaker.instances.currency-api.wait-
 # Exceção ignorada pelo Circuit Breaker
 put "config/product-api/resilience4j.circuitbreaker.instances.currency-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
 
+# Integração com o Inventory API (disponibilidade no catálogo)
+put "config/product-api/product.clients.inventory-api.base-url" "http://inventory-api"
+
+# Retry - Inventory API (espera curta: o catálogo não deve ficar parado esperando o estoque)
+put "config/product-api/resilience4j.retry.instances.inventory-api.max-attempts" "3"
+put "config/product-api/resilience4j.retry.instances.inventory-api.wait-duration" "200ms"
+put "config/product-api/resilience4j.retry.instances.inventory-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
+
+# Circuit Breaker - Inventory API
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.sliding-window-type" "COUNT_BASED"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.sliding-window-size" "5"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.minimum-number-of-calls" "5"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.failure-rate-threshold" "50"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.wait-duration-in-open-state" "30s"
+put "config/product-api/resilience4j.circuitbreaker.instances.inventory-api.ignore-exceptions" "io.github.resilience4j.circuitbreaker.CallNotPermittedException"
+
 # Cache - Currency API
 put "config/product-api/spring.cache.type" "caffeine"
 put "config/product-api/spring.cache.cache-names" "currency-api"
@@ -398,7 +414,12 @@ put "config/payment-api/payment.security.service-token" "$SERVICE_AUTH_TOKEN"
 put "config/payment-api/payment.clients.order-api.base-url" "http://order-api"
 put "config/payment-api/payment.min-reservation-seconds" "120"
 
-# Stripe (somente modo teste). Os valores vêm de docker/.env, lido somente por este carregador.
+# Provedor: "simulated" (padrão, demonstração acadêmica, sem credenciais) ou "stripe".
+payment_provider="$(printf '%s' "${PAYMENT_PROVIDER:-simulated}" | tr -d '\r')"
+put "config/payment-api/payment.provider" "${payment_provider:-simulated}"
+
+# Stripe (somente modo teste, usado apenas com PAYMENT_PROVIDER=stripe).
+# Os valores vêm de docker/.env, lido somente por este carregador.
 put_external "config/payment-api/payment.stripe.secret-key"     "STRIPE_SECRET_KEY"
 put_external "config/payment-api/payment.stripe.webhook-secret" "STRIPE_WEBHOOK_SECRET"
 put_external "config/payment-api/payment.stripe.success-url"    "PAYMENT_SUCCESS_URL"

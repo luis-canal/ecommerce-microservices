@@ -38,7 +38,8 @@ public class ProductCatalogClient {
     ) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(1));
-        requestFactory.setReadTimeout(Duration.ofSeconds(3));
+        // Acima do pior caso do product-api com o inventory-api sem resposta (3 tentativas de 1 s).
+        requestFactory.setReadTimeout(Duration.ofSeconds(5));
         this.restClient = builder.requestFactory(requestFactory).build();
         this.baseUrl = baseUrl;
         this.pageSize = Math.max(1, pageSize);

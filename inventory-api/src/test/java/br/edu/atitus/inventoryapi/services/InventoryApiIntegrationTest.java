@@ -1,5 +1,6 @@
 package br.edu.atitus.inventoryapi.services;
 
+import br.edu.atitus.inventoryapi.dtos.AvailabilityBatchRequest;
 import br.edu.atitus.inventoryapi.dtos.CreateReservationRequest;
 import br.edu.atitus.inventoryapi.dtos.ReservationItemRequest;
 import br.edu.atitus.inventoryapi.dtos.StockMovementRequest;
@@ -30,9 +31,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 @SpringBootTest(properties = {
         "spring.cloud.consul.enabled=false",
@@ -316,6 +319,67 @@ class InventoryApiIntegrationTest {
         assertThat(inventoryService.getOutOfStock(org.springframework.data.domain.PageRequest.of(0, 10)))
                 .extracting("productId")
                 .containsExactly(101L);
+    }
+
+    @Test
+    void availabilityLookupDiscountsReservationsAndOmitsProductsWithoutRecord() {
+        createInventory(101L, ProductType.MULTI_UNIT, 8);
+        createInventory(102L, ProductType.MULTI_UNIT, 0);
+        reservationService.create(new CreateReservationRequest(
+                1001L,
+                List.of(new ReservationItemRequest(101L, 3))
+        ));
+
+        var availability = inventoryService.lookupAvailability(
+                new AvailabilityBatchRequest(List.of(101L, 102L, 999L)));
+
+        assertThat(availability)
+                .extracting("productId", "availableQuantity")
+                .containsExactlyInAnyOrder(tuple(101L, 5L), tuple(102L, 0L));
+        assertThat(inventoryService.lookupAvailability(new AvailabilityBatchRequest(List.of(999L)))).isEmpty();
+    }
+
+    @Test
+    void existingBatchAvailabilityStillFailsWhenAnyProductHasNoRecord() {
+        createInventory(101L, ProductType.MULTI_UNIT, 8);
+
+        assertThatThrownBy(() -> inventoryService.getAvailability(
+                new AvailabilityBatchRequest(List.of(101L, 999L))))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(exception -> ((ResponseStatusException) exception).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void inStockListsOnlyProductsWithAtLeastOneAvailableUnit() {
+        createInventory(103L, ProductType.MULTI_UNIT, 2);
+        createInventory(101L, ProductType.MULTI_UNIT, 8);
+        createInventory(102L, ProductType.MULTI_UNIT, 0);
+        createInventory(104L, ProductType.MULTI_UNIT, 3);
+        // 104 está todo reservado: tem estoque físico, mas nada disponível.
+        reservationService.create(new CreateReservationRequest(
+                1001L,
+                List.of(new ReservationItemRequest(104L, 3))
+        ));
+
+        assertThat(inventoryService.getInStock())
+                .extracting("productId", "availableQuantity")
+                .containsExactly(tuple(101L, 8L), tuple(103L, 2L));
+    }
+
+    @Test
+    void availabilityLookupValidatesTheBatch() {
+        var tooMany = LongStream.rangeClosed(1, 2001).boxed().toList();
+
+        for (var ids : List.of(List.<Long>of(), List.of(0L), List.of(1L, 1L), tooMany)) {
+            assertThatThrownBy(() -> inventoryService.lookupAvailability(new AvailabilityBatchRequest(ids)))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .extracting(exception -> ((ResponseStatusException) exception).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        // Acima do limite do lote antigo (500), aceito pela consulta usada no catálogo.
+        assertThat(inventoryService.lookupAvailability(
+                new AvailabilityBatchRequest(tooMany.subList(0, 2000)))).isEmpty();
     }
 
     private void attemptConcurrentReservation(
