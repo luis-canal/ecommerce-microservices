@@ -14,20 +14,20 @@ git clone https://github.com/KaikiPauletto/Front-End-OMA.git
 cd ecommerce-microservices
 ```
 
-**2. Suba o back-end.** Na primeira vez, o comando baixa imagens e compila os nove serviços: reserve **de 5 a 15 minutos**, conforme a internet e a máquina.
+**2. Suba o back-end.** Na primeira vez, o comando baixa imagens e compila os dez serviços: reserve **de 5 a 15 minutos**, conforme a internet e a máquina.
 
 ```powershell
 docker compose --parallel 1 -f docker/docker-compose.yml up --build -d
 ```
 
-**3. Espere os serviços ficarem prontos** (mais **1 a 2 minutos** depois que o passo 2 termina). O comando abaixo se encerra sozinho ao mostrar `9/9`:
+**3. Espere os serviços ficarem prontos** (mais **1 a 2 minutos** depois que o passo 2 termina). O comando abaixo se encerra sozinho ao mostrar `10/10`:
 
 ```powershell
 do {
   Start-Sleep -Seconds 10
   $prontos = @(try { (Invoke-RestMethod http://localhost:8500/v1/health/state/passing).ServiceName | Where-Object { $_ -like '*-api' } | Sort-Object -Unique } catch {})
-  "$($prontos.Count)/9 servicos prontos"
-} until ($prontos.Count -ge 9)
+  "$($prontos.Count)/10 servicos prontos"
+} until ($prontos.Count -ge 10)
 ```
 
 **4. Suba o app no navegador.** Ele abre em `http://localhost:8081`; a primeira carga pode levar cerca de 1 minuto.
@@ -78,15 +78,15 @@ npm.cmd run web
 
 Projeto acadêmico de um **e-commerce de artigos gaúchos**, desenvolvido com arquitetura de microsserviços utilizando Java e Spring Boot.
 
-A aplicação é composta por nove microsserviços independentes: autenticação, catálogo de produtos, controle de estoque, conversão de moedas, carrinho, pedidos, analytics, pagamentos e API Gateway. Os serviços utilizam PostgreSQL para persistência, Flyway para versionamento do banco de dados e integração HTTP para comunicação entre aplicações.
+A aplicação é composta por dez microsserviços independentes: autenticação, catálogo de produtos, controle de estoque, conversão de moedas, carrinho, pedidos, analytics, pagamentos, assistente de busca com IA e API Gateway. Os serviços utilizam PostgreSQL para persistência, Flyway para versionamento do banco de dados e integração HTTP para comunicação entre aplicações.
 
 O objetivo é construir uma base de e-commerce distribuída, explorando conceitos de desenvolvimento backend, APIs REST, autenticação, persistência de dados e comunicação entre microsserviços.
 
-Consulte [API.md](./API.md) para a documentação detalhada dos fluxos de autenticação, catálogo, estoque, carrinho, pedidos, analytics e pagamentos.
+Consulte [API.md](./API.md) para a documentação detalhada dos fluxos de autenticação, catálogo, estoque, carrinho, pedidos, analytics, pagamentos e assistente de busca.
 
 ## Arquitetura
 
-O projeto é organizado em nove microsserviços:
+O projeto é organizado em dez microsserviços:
 
 | Serviço | Responsabilidade |
 |---|---|
@@ -99,6 +99,7 @@ O projeto é organizado em nove microsserviços:
 | `order-api` | Checkout, valores definitivos, frete, pedidos e coordenação da reserva atômica de estoque. |
 | `analytics-api` | Coleta periódica de pedidos e estoque, agregações e indicadores para o painel administrativo. |
 | `payment-api` | Pagamento dos pedidos e estados do pagamento: simulado (padrão) ou Stripe Checkout em modo de teste. |
+| `assistant-api` | Assistente de busca de produtos com IA (Gemini), com resposta degradada por palavras quando a IA falha. |
 
 ### Fluxo de comunicação
 
@@ -125,9 +126,16 @@ CLIENTE -> GATEWAY API -> PAYMENT API -> ORDER API (payment-info, confirm, cance
                     STRIPE (sessão de Checkout, estorno)
                               :
                               +..(webhook)..> GATEWAY API -> PAYMENT API
+
+CLIENTE -> GATEWAY API -> ASSISTANT API -> PRODUCT API (GET /products, cache de 60 s)
+                              |
+                              v
+                    GEMINI API (Google AI Studio; somente IDs e uma frase)
 ```
 
 O `payment-api` consulta o pedido no `order-api` antes de abrir um pagamento e comunica o resultado pelas rotas internas. No modo simulado (padrão), o pedido é confirmado na própria chamada de checkout; no [modo Stripe](#modo-stripe-opcional), a confirmação ou o cancelamento vem do webhook. O `order-api` não conhece o provedor, e nenhum outro serviço depende do `payment-api`.
+
+O `assistant-api` não tem banco nem estado: guarda o catálogo ativo em memória e pede ao Gemini somente os IDs dos produtos que combinam com a mensagem. Se o Gemini falhar, ele responde com uma busca simples por palavras; nenhum outro serviço depende dele.
 
 O `analytics-api` não participa do fluxo síncrono de compra. Em intervalos configuráveis (padrão de 5 minutos), ele consulta os endpoints internos de analytics do `order-api` e do `inventory-api`, grava os dados em seu próprio banco e responde às consultas do painel administrativo a partir dessa cópia. Se o `analytics-api` estiver fora do ar, checkout e pedidos continuam funcionando; se uma origem estiver indisponível, a coleta é repetida no ciclo seguinte.
 
@@ -151,6 +159,7 @@ O `cart-api` consulta o catálogo e a disponibilidade para mostrar uma estimativ
 | BCrypt | Criptografia de senhas |
 | Resilience4j | Retry e Circuit Breaker |
 | Caffeine | Cache de consultas |
+| Google Gemini API | Assistente de busca de produtos (saída estruturada em JSON) |
 | Maven | Gerenciamento de dependências e build |
 | Postman | Testes e validação das APIs |
 
@@ -342,7 +351,7 @@ Responsável por centralizar o acesso externo aos microsserviços.
 
 As rotas protegidas utilizam o prefixo `/ws/**`.
 
-O gateway possui rotas configuradas para autenticação, produtos, moedas, estoque, carrinho, pedidos e operações protegidas. Nas chamadas ao `inventory-api`, ele encaminha a credencial interna de downstream; chamadas entre serviços também usam credencial serviço-a-serviço.
+O gateway possui rotas configuradas para autenticação, produtos, moedas, estoque, carrinho, pedidos, pagamentos, assistente de busca e operações protegidas. Nas chamadas ao `inventory-api`, ele encaminha a credencial interna de downstream; chamadas entre serviços também usam credencial serviço-a-serviço.
 
 ### 8. Analytics — `analytics-api`
 
@@ -397,6 +406,26 @@ Responsável pelo pagamento dos pedidos: inicia o pagamento, acompanha os estado
 
 Estados do pagamento: `CREATED`, `PENDING`, `APPROVED`, `FAILED`, `EXPIRED`, `CANCELLED` e `REFUNDED`. O serviço e seu banco dedicado (`payment_db`) utilizam, respectivamente, as portas 8800 e 5432 na rede Docker. Os endpoints, as transições e o tratamento de falhas estão detalhados em [API.md](./API.md#pagamentos).
 
+### 10. Assistente de busca com IA — `assistant-api`
+
+Assistente que transforma uma frase do cliente ("quero uma erva mate pura folha") em uma lista de produtos do catálogo.
+
+- Lê os produtos **ativos** do `product-api` (`GET /products`, todas as páginas) pela descoberta do Consul e guarda o catálogo em memória por cerca de 60 segundos.
+- Envia ao Gemini um catálogo compacto (id, nome, categoria, subcategoria e descrição) e a mensagem, e pede, com saída estruturada (schema JSON), somente os IDs que combinam e uma frase curta em tom gaúcho.
+- Valida os IDs contra o catálogo em cache: IDs inexistentes são descartados, e os produtos devolvidos vêm sempre do catálogo real. O modelo nunca gera dados de produto.
+- Trata a mensagem do cliente apenas como texto de busca: instruções dentro dela são ignoradas.
+- **Modo degradado:** se o Gemini responder `429`/`5xx`, passar de 8 segundos, devolver resposta inválida ou se a chave faltar, a rota responde `200` com `degraded: true` e produtos de uma busca simples por palavras (nome, descrição e categoria). Se o `product-api` estiver fora do ar, usa o último cache; sem cache, `products` vem vazio.
+- Limite de 10 buscas por minuto por usuário (`429` com `Retry-After`).
+- Não registra em log a chave do Gemini nem o texto da mensagem: somente o tamanho, a quantidade de produtos e o motivo de uma falha.
+
+**Endpoint:**
+
+| Método | Endpoint | Descrição |
+|---|---|---|
+| POST | `/ws/assistant/search` | Busca assistida (JWT de cliente). Corpo: `{"message": "..."}`, até 300 caracteres |
+
+O serviço usa a porta 8900 na rede Docker e não tem banco de dados. O modelo padrão é `gemini-3.5-flash-lite`. Contrato completo, erros e exemplos em [API.md](./API.md#assistente-de-busca) e em [assistant-api/README.md](./assistant-api/README.md).
+
 ## Segurança
 
 A autenticação utiliza JWT (JSON Web Token).
@@ -416,6 +445,8 @@ O `inventory-api` e o `cart-api` validam credenciais privadas do Gateway. As con
 As rotas `/ws/admin/analytics/**` exigem JWT de administrador: sem token o Gateway responde `401`, e usuários sem perfil de administrador recebem `403`. O `analytics-api` aceita somente requisições encaminhadas pelo Gateway com sua credencial privada; chamadas diretas ao serviço são rejeitadas. Para coletar dados, ele chama o `order-api` e o `inventory-api` com a credencial serviço-a-serviço.
 
 As rotas `/ws/payments/**` exigem JWT de cliente e chegam ao `payment-api` com sua credencial privada do Gateway; chamadas diretas são rejeitadas. As rotas públicas do serviço são as de retorno (`/payments/return/success` e `/payments/return/cancel`), que apenas redirecionam para o app, e `POST /payments/webhook`, autenticada pela assinatura `Stripe-Signature` (no modo simulado, rejeita tudo com `400`). O `payment-api` chama as rotas internas do `order-api` (`payment-info`, `confirm` e `cancel`) com a credencial serviço-a-serviço; pelo Gateway, um cliente recebe `401` nessas rotas. No modo Stripe, a chave secreta fica no KV do Consul (nunca no repositório), precisa ser de teste e nunca é registrada em log, assim como o corpo dos webhooks.
+
+As rotas `/ws/assistant/**` exigem JWT de cliente e chegam ao `assistant-api` com sua credencial privada do Gateway; chamadas diretas são rejeitadas com `401`. A chave do Gemini fica no KV do Consul (nunca no repositório) e vai no cabeçalho `x-goog-api-key`, nunca na URL; nem ela nem o texto da mensagem do cliente são registrados em log.
 
 ## Banco de dados e persistência
 
@@ -460,6 +491,8 @@ Para o `payment-api`, o script cadastra a porta, a conexão com o `payment_db`, 
 
 Para o `product-api`, além da porta, do banco e da resiliência, o script cadastra as credenciais do armazenamento de imagens (`app.storage.*`), lidas de `docker/.env`.
 
+Para o `assistant-api`, o script cadastra a porta (`8900`), a URL do `product-api`, o modelo do Gemini (`assistant.gemini.model`, padrão `gemini-3.5-flash-lite`), a credencial de encaminhamento do Gateway e a chave do Gemini (`assistant.gemini.api-key`), lida de `GEMINI_API_KEY` em `docker/.env`.
+
 As credenciais externas seguem o mesmo modelo das credenciais internas: o `consul-config` é o único container que recebe o arquivo `docker/.env`, e os microsserviços leem os valores apenas do Consul. Uma variável vazia ou ausente remove a chave correspondente do Consul. O valor é enviado ao Consul pela entrada padrão e não aparece no log do carregador. Qualquer pessoa com acesso à porta `8500` consegue ler o KV; por isso, use apenas chaves de teste neste ambiente.
 
 Para todos os serviços, o script também cadastra em `config/application/`:
@@ -485,7 +518,7 @@ Para requisições de clientes, utilize somente a porta `8080` do Gateway. As po
 
 ## Executando com Docker Compose
 
-Por padrão, o Compose inicia todos os microsserviços: Consul e seu carregador de configuração, Gateway, Auth, Product, Currency, Inventory, Order, Payment, Cart e Analytics, com os respectivos bancos. Os builds são sequenciais para reduzir o pico de CPU, memória e disco.
+Por padrão, o Compose inicia todos os microsserviços: Consul e seu carregador de configuração, Gateway, Auth, Product, Currency, Inventory, Order, Payment, Cart, Analytics e Assistant, com os respectivos bancos (o Assistant não tem banco). Os builds são sequenciais para reduzir o pico de CPU, memória e disco.
 
 A partir da raiz do repositório:
 
@@ -493,7 +526,7 @@ A partir da raiz do repositório:
 docker compose --parallel 1 -f docker/docker-compose.yml up --build -d
 ```
 
-Nenhuma configuração é necessária: todos os serviços sobem sem o `docker/.env`, com o pagamento em modo simulado. Esse arquivo é opcional e serve apenas para o [upload de imagens](#armazenamento-de-imagens-supabase-storage) e para o [modo Stripe](#modo-stripe-opcional). Ele contém credenciais e não é versionado: peça-o a quem montou o ambiente, receba-o somente por um canal privado e coloque-o na pasta `docker/`.
+Nenhuma configuração é necessária: todos os serviços sobem sem o `docker/.env`, com o pagamento em modo simulado. Esse arquivo é opcional e serve apenas para o [upload de imagens](#armazenamento-de-imagens-supabase-storage), para o [modo Stripe](#modo-stripe-opcional) e para o [assistente de busca com Gemini](#assistente-de-busca-com-gemini-opcional) (sem a chave, a busca responde em modo degradado). Ele contém credenciais e não é versionado: peça-o a quem montou o ambiente, receba-o somente por um canal privado e coloque-o na pasta `docker/`.
 
 A observabilidade (Prometheus, Loki, Alloy, Grafana e Zipkin) é opcional e pode ser adicionada quando necessária:
 
@@ -503,7 +536,7 @@ docker compose --parallel 1 -f docker/docker-compose.yml --profile observability
 
 O BuildKit compartilha o cache de dependências Maven entre as APIs; a primeira compilação ainda precisa baixar as dependências. Use `docker compose -f docker/docker-compose.yml down` para parar os serviços sem apagar dados. Evite `down -v` se quiser conservar volumes.
 
-O script `load-config.sh` gera sete segredos se ainda não existirem, grava-os no volume `auth_internal_secret` e publica os valores no KV do Consul: o segredo interno do `auth-api`, a credencial serviço-a-serviço, compartilhada pelos serviços que realizam chamadas internas, e cinco credenciais de encaminhamento do Gateway, distintas para Inventory, Order, Cart, Analytics e Payment. Os valores são preservados enquanto o volume existir. Não execute `docker compose down -v` se quiser conservar as credenciais e os dados dos bancos.
+O script `load-config.sh` gera oito segredos se ainda não existirem, grava-os no volume `auth_internal_secret` e publica os valores no KV do Consul: o segredo interno do `auth-api`, a credencial serviço-a-serviço, compartilhada pelos serviços que realizam chamadas internas, e seis credenciais de encaminhamento do Gateway, distintas para Inventory, Order, Cart, Analytics, Payment e Assistant (o Assistant chama o `GET /products` público e não usa a credencial serviço-a-serviço). Os valores são preservados enquanto o volume existir. Não execute `docker compose down -v` se quiser conservar as credenciais e os dados dos bancos.
 
 ### Armazenamento de imagens (Supabase Storage)
 
@@ -578,6 +611,32 @@ Outros cenários:
 
 Para voltar ao modo simulado, defina `PAYMENT_PROVIDER=simulated`, esvazie `PAYMENT_SUCCESS_URL` e repita o comando do passo 2. Faça a troca sem pagamentos em andamento: um pagamento aberto continua vinculado ao provedor que o criou.
 
+## Assistente de busca com Gemini (opcional)
+
+O `assistant-api` lê a chave do Gemini somente do Consul (`config/assistant-api/assistant.gemini.api-key`). O `consul-config` cadastra o valor a partir da seção `# --- Assistente de busca / Gemini (Google AI Studio) ---` de `docker/.env`.
+
+| Variável | Descrição |
+|---|---|
+| `GEMINI_API_KEY` | Chave da Gemini API, criada em [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Sem ela, o serviço sobe e responde em modo degradado (`degraded: true`). |
+
+1. Crie a chave no Google AI Studio e grave-a em `docker/.env` (`GEMINI_API_KEY=...`). Nunca versione a chave.
+2. Recarregue o Consul e reinicie o serviço:
+
+   ```bash
+   cd docker
+   docker compose up -d --force-recreate consul-config assistant-api
+   ```
+
+3. Faça login como cliente e chame a busca (veja [assistant-api/README.md](./assistant-api/README.md#como-testar)):
+
+   ```bash
+   curl -s -X POST http://localhost:8080/ws/assistant/search \
+     -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"message":"quero uma erva mate pura folha"}'
+   ```
+
+O modelo padrão (`gemini-3.5-flash-lite`) pode ser trocado no Consul pela chave `config/assistant-api/assistant.gemini.model`.
+
 ## Dados de demonstração (seed)
 
 > **Somente ambiente local de demonstração.** Os dados fictícios são carregados automaticamente pelo Flyway. Não use as credenciais de demonstração em ambientes reais.
@@ -608,10 +667,10 @@ As migrações usam IDs fixos coordenados entre os bancos e avançam as sequence
 O estoque de demonstração não exige nenhum script. Produtos cadastrados depois não têm estoque e não podem ir para o carrinho (`409` com a mensagem *"A quantidade desejada excede a disponibilidade atual do estoque."*). Para dar estoque inicial a eles de uma vez, com o back-end no ar, rode a partir da raiz do repositório:
 
 ```bash
-ADMIN_PASSWORD=teste bash docker/scripts/seed-inventory.sh
+ADMIN_PASSWORD=<senha do administrador> bash docker/scripts/seed-inventory.sh
 ```
 
-O script usa a API pelo Gateway e, para cada produto ativo:
+O script usa a API pelo Gateway, lança uma entrada inicial apenas para produtos ativos sem estoque e pode rodar várias vezes. Requer `bash`, `curl` e Python 3 (no Windows, use o Git Bash).
 
 - sem registro no estoque: registra e lança a entrada inicial;
 - registrado com saldo físico zero (inclusive peças únicas já vendidas): trata como pendente e lança a entrada inicial;
@@ -710,6 +769,13 @@ cd payment-api
 ./mvnw spring-boot:run
 ```
 
+**Assistant API** (lê `assistant.gemini.api-key` do Consul; sem a chave responde em modo degradado)
+
+```bash
+cd assistant-api
+./mvnw spring-boot:run
+```
+
 **Gateway API**
 
 ```bash
@@ -799,6 +865,8 @@ ecommerce-microservices/
 │   └── Serviço de coleta e indicadores do painel administrativo
 ├── payment-api/
 │   └── Serviço de pagamentos (simulado ou Stripe em modo teste)
+├── assistant-api/
+│   └── Assistente de busca de produtos com IA (Gemini)
 │
 ├── gateway-api/
 │   └── Gateway e roteamento das requisições

@@ -27,8 +27,8 @@ services:
     volumes:
       - ./consul/config/load-config.sh:/scripts/load-config.sh:ro
       - auth_internal_secret:/run/secrets
-    # Credenciais externas (STORAGE_*, STRIPE_*, PAYMENT_*_URL) e PAYMENT_PROVIDER, cadastradas no
-    # Consul pelo load-config.sh.
+    # Credenciais externas (STORAGE_*, STRIPE_*, PAYMENT_*_URL, GEMINI_API_KEY) e PAYMENT_PROVIDER,
+    # cadastradas no Consul pelo load-config.sh.
     # Vêm de docker/.env, que não é versionado e é lido somente por este container.
     env_file:
       - path: .env
@@ -386,6 +386,29 @@ services:
       payment-db:
         condition: service_healthy
       order-api:
+        condition: service_started
+    networks:
+      - backend
+    restart: unless-stopped
+
+  # ==========================================================
+  # ASSISTANT API
+  # ==========================================================
+  # Busca de produtos com IA (Gemini). Sem banco e sem estado: guarda o catálogo do
+  # product-api em memória por 60 s. A chave do Gemini vem do Consul
+  # (config/assistant-api/assistant.gemini.api-key); sem chave, responde em modo degradado.
+  assistant-api:
+    build:
+      context: ../assistant-api
+    container_name: assistant-api
+    environment:
+      SPRING_CONFIG_IMPORT: "consul:"
+      SPRING_CLOUD_CONSUL_HOST: consul
+      SPRING_CLOUD_CONSUL_PORT: 8500
+    depends_on:
+      consul-config:
+        condition: service_completed_successfully
+      product-api:
         condition: service_started
     networks:
       - backend

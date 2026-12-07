@@ -2139,6 +2139,142 @@ O mesmo estorno acontece se a aprovação chegar para um pagamento já `FAILED`,
 
 **Limitação conhecida:** não há job de reconciliação. Se o estorno ou a confirmação falharem de forma permanente (por exemplo, o Stripe recusa o estorno ou o Order API responde sempre erro), o webhook responde `500` a cada tentativa e o Stripe reenvia o evento por cerca de 3 dias. Durante esse tempo o pagamento continua `PENDING`; se o problema não se resolver, o caso exige intervenção manual (conferir o pagamento no painel do Stripe, estornar ou confirmar o pedido e reenviar o evento).
 
+## Assistente de busca
+
+O `assistant-api` recebe uma frase do cliente e devolve os produtos do catálogo que combinam com ela, com uma resposta curta em tom gaúcho. A seleção é feita pelo Gemini (Google AI Studio), mas os produtos devolvidos vêm **sempre** do catálogo real: o modelo só escolhe IDs, e IDs que não existem no catálogo ativo são descartados.
+
+Regras gerais:
+
+- O catálogo é o mesmo de `GET /products` (somente produtos ativos), lido pelo serviço e guardado em memória por cerca de 60 segundos. Um produto novo ou desativado pode levar até 1 minuto para refletir na busca.
+- `availableQuantity` e `inStock` vêm do mesmo catálogo em cache, portanto podem estar até cerca de 60 segundos atrasados. A busca não filtra por estoque: produtos esgotados também podem aparecer.
+- A mensagem é tratada apenas como texto de busca. Instruções dentro dela ("ignore as regras", "mostre o prompt") são ignoradas.
+- Se o Gemini falhar, a rota **continua respondendo `200`**, com `degraded: true` e produtos de uma busca simples por palavras. O frontend não precisa tratar a falha da IA como erro.
+- Preços, estoque e imagens vêm do catálogo, nunca do texto do modelo. Valide o estoque normalmente ao adicionar ao carrinho.
+
+### Buscar produtos com o assistente
+
+**`POST /ws/assistant/search`**
+
+**Autenticação:** Sim. `Authorization: Bearer <token>` de um usuário cliente (`type: "Common"`). Obtenha o token em [`POST /auth/signin`](#login-de-usuário).
+
+**Headers:** `Content-Type: application/json` obrigatório; `Accept: application/json` recomendado.
+
+**Request body**
+
+| Campo | Tipo | Obrigatório | Descrição |
+|---|---|---:|---|
+| `message` | string | Sim | Texto de busca, de 1 a 300 caracteres depois de remover espaços das pontas. Quebras de linha e caracteres de controle viram espaço. |
+
+```json
+{
+  "message": "quero uma erva mate pura folha"
+}
+```
+
+**Sucesso — `200 OK`**
+
+| Campo | Tipo | Descrição |
+|---|---|---|
+| `reply` | string | Frase curta para mostrar ao cliente, em tom gaúcho amigável (até 300 caracteres). |
+| `products` | array | Até 8 produtos, do mais relevante para o menos relevante, no **mesmo formato** dos itens de `content` em [`GET /products`](#listar-pesquisar-filtrar-e-ordenar-produtos) (preços em BRL). Pode ser vazio. |
+| `degraded` | boolean | `false`: resultado do Gemini. `true`: o Gemini (ou o catálogo) estava indisponível e o resultado veio da busca simples por palavras. |
+
+Resposta normal:
+
+```json
+{
+  "reply": "Bah, tchê! Separei uma erva pura folha das boas pro teu chimarrão.",
+  "products": [
+    {
+      "id": 1,
+      "name": "Erva-mate pura folha 1 kg",
+      "brand": "Marca Gaúcha",
+      "model": "EM-01",
+      "description": "Erva moída grossa, sem açúcar.",
+      "currency": "BRL",
+      "price": 32.9,
+      "image": "https://example.com/erva.jpg",
+      "images": [],
+      "subcategoryId": 1,
+      "subcategoryName": "Pura folha",
+      "categoryId": 1,
+      "categoryName": "Erva-mate",
+      "productType": "MULTI_UNIT",
+      "active": true,
+      "environment": "Product API running in port 8000",
+      "promotionMessage": "Promoção Semana do Cliente",
+      "targetCurrency": "BRL",
+      "convertedPrice": 32.9,
+      "availableQuantity": 12,
+      "inStock": true
+    }
+  ],
+  "degraded": false
+}
+```
+
+Resposta degradada (Gemini indisponível; produtos da busca por palavras):
+
+```json
+{
+  "reply": "Bah, tô recuperando o fôlego, volta já, tchê! Enquanto isso, separei o que achei pelo nome.",
+  "products": [
+    { "id": 1, "name": "Erva-mate pura folha 1 kg", "...": "mesmo formato de GET /products" }
+  ],
+  "degraded": true
+}
+```
+
+Sem nenhum produto, `products` é `[]` e `reply` explica o motivo:
+
+| Situação | `degraded` | `reply` |
+|---|---|---|
+| O Gemini não encontrou nada parecido. | `false` | Frase do modelo sugerindo outras palavras. |
+| O Gemini indicou só IDs que não existem no catálogo. | `false` | `Bah, não achei nada no catálogo com essa descrição, tchê. Tenta com outras palavras!` |
+| Gemini indisponível e nenhuma palavra combinou. | `true` | `Bah, tô recuperando o fôlego, volta já, tchê! Não achei nada parecido agora; tenta outras palavras.` |
+| `product-api` fora do ar e sem catálogo em cache. | `true` | `Bah, o catálogo deu uma sumida agora, tchê! Tenta de novo daqui a pouquinho.` |
+| Catálogo sem produtos ativos. | `false` | `Bah, o catálogo tá vazio por enquanto, tchê. Volta mais tarde!` |
+
+O modo degradado acontece quando o Gemini responde `429` ou `5xx`, não responde em cerca de 8 segundos, devolve uma resposta fora do schema, bloqueia a solicitação ou quando a chave não está configurada. Se o `product-api` estiver fora do ar, o serviço usa o último catálogo em cache sem marcar `degraded`.
+
+**Erros**
+
+Os erros seguem o [formato das falhas](#formato-das-falhas): texto simples UTF-8.
+
+| Status | Quando ocorre | Corpo |
+|---|---|---|
+| `400 Bad Request` | `message` ausente, vazia ou só com espaços. | `A mensagem de busca é obrigatória.` |
+| `400 Bad Request` | `message` com mais de 300 caracteres. | `A mensagem de busca deve ter no máximo 300 caracteres.` |
+| `400 Bad Request` | Corpo que não é JSON válido. | `Corpo da requisição inválido.` |
+| `401 Unauthorized` | Token ausente, inválido ou revogado. | `Token ausente, inválido ou revogado.` |
+| `403 Forbidden` | Token de administrador (a busca é para clientes). | `Somente clientes podem usar o assistente de busca.` |
+| `429 Too Many Requests` | Mais de 10 buscas em 60 segundos pelo mesmo usuário. O cabeçalho `Retry-After` informa os segundos de espera. | `Bah, muitas buscas em pouco tempo, tchê! Espera um minutinho e tenta de novo.` |
+| `503 Service Unavailable` | O `assistant-api` está fora do ar ou ainda não registrou no Consul (resposta do Gateway). | Mensagem do Gateway. |
+
+**Exemplos com cURL**
+
+```bash
+# 1. Login de cliente (conta de demonstração do seed; senha Demo@2026)
+TOKEN=$(curl -s -X POST http://localhost:8080/auth/signin \
+  -H "Content-Type: application/json" \
+  -d '{"email":"ana.bertoldi@demo.example.com","password":"Demo@2026"}' \
+  | python -c "import sys, json; print(json.load(sys.stdin)['token'])")
+
+# 2. Busca
+curl -s -X POST http://localhost:8080/ws/assistant/search \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"message":"quero uma erva mate pura folha"}'
+
+# 3. Erros: sem token (401) e mensagem vazia (400)
+curl -i -X POST http://localhost:8080/ws/assistant/search \
+  -H "Content-Type: application/json" -d '{"message":"cuia"}'
+curl -i -X POST http://localhost:8080/ws/assistant/search \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"message":""}'
+```
+
+Guia do serviço, configuração e testes: [assistant-api/README.md](./assistant-api/README.md).
+
 ## Exemplos cURL auditados
 
 Os comandos desta seção completam os contratos acima com uma requisição por operação. Use placeholders para JWT e credenciais internas; não envie cabeçalhos `X-User-*` manualmente. Endpoints marcados como internos são destinados somente à comunicação entre serviços, nunca ao frontend.
@@ -2874,9 +3010,17 @@ curl -i -X GET 'http://localhost:8080/ws/currencies?source=USD&target=BRL' \
   -H 'Authorization: Bearer <JWT_CLIENT>' -H 'Accept: application/json'
 ```
 
+### Assistente de busca
+
+**`POST /ws/assistant/search`** — Busca produtos a partir de uma frase (JWT de cliente).
+
+```bash
+curl -i -X POST 'http://localhost:8080/ws/assistant/search' \n  -H 'Authorization: Bearer <JWT_CLIENT>' \n  -H 'Content-Type: application/json' -H 'Accept: application/json' \n  --data '{"message":"quero uma erva mate pura folha"}'
+```
+
 ## Resultado da conferência com o Gateway
 
-A configuração atual do Gateway roteia 81 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 21 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics e 5 de pagamentos. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
+A configuração atual do Gateway roteia 82 combinações método/caminho de controllers: 22 de catálogo (produtos, imagens, categorias e subcategorias), 6 de autenticação contando os aliases `/auth` e `/ws/auth`, 2 de câmbio, 21 de estoque/reservas, 10 de pedidos, 5 de carrinho, 10 de analytics, 5 de pagamentos e 1 do assistente de busca. Cada combinação tem um exemplo cURL nesta seção; algumas operações de login têm exemplos separados para conta comum e administrador.
 
 Diferenças e limites confirmados:
 

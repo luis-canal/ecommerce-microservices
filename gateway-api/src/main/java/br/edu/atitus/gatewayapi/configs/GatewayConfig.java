@@ -69,6 +69,9 @@ public class GatewayConfig {
                         .path("/ws/payments", "/ws/payments/**")
                         .filters(filters -> filters.preserveHostHeader())
                         .uri("lb://payment-api"))
+                .route("assistant-api-ws", route -> route
+                        .path("/ws/assistant", "/ws/assistant/**")
+                        .uri("lb://assistant-api"))
                 .build();
     }
 }
